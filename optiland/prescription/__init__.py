@@ -5,6 +5,7 @@ Kramer Harrison, 2026
 
 from __future__ import annotations
 
+from optiland.prescription.diff import Change, PrescriptionDiff
 from optiland.prescription.prescription import Prescription
 from optiland.prescription.renderers.base import BaseRenderer
 from optiland.prescription.sections.base import BaseSection
@@ -18,6 +19,8 @@ from optiland.prescription.sections.system_overview import SystemOverviewSection
 
 __all__ = [
     "Prescription",
+    "PrescriptionDiff",
+    "Change",
     "BaseSection",
     "BaseRenderer",
     "SystemOverviewSection",
