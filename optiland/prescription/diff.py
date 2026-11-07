@@ -1,7 +1,4 @@
-"""PrescriptionDiff — compare two optical systems side by side.
-
-Kramer Harrison, 2026
-"""
+"""PrescriptionDiff — compare two optical systems side by side."""
 
 from __future__ import annotations
 
