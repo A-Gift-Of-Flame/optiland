@@ -9,7 +9,6 @@ The prescription module allows exporting standard system data (overview, first-o
    :caption: Prescription Modules
 
    prescription.prescription
-   prescription.diff
    prescription.document
    prescription.renderers.base
    prescription.renderers.console
