@@ -9,6 +9,7 @@ from .agf import AGFMaterial
 from .base import BaseMaterial
 from .catalog import MaterialCatalog
 from .data import DataMaterial
+from .gradient_material import GradientMaterial
 from .ideal import IdealMaterial
 from .material import Material
 from .material_file import MaterialFile
@@ -22,6 +23,7 @@ from .material_utils import (
     plot_glass_map,
     plot_nk,
 )
+from .model_material import ModelMaterial
 from .registry import MaterialRegistry
 from .warnings import OptilandMaterialWarning
 
@@ -29,10 +31,14 @@ __all__ = [
     # From abbe.py
     "AbbeMaterial",
     "AbbeMaterialE",
+    # From model_material.py
+    "ModelMaterial",
     # From agf.py
     "AGFMaterial",
     # From base.py
     "BaseMaterial",
+    # From gradient_material.py
+    "GradientMaterial",
     # From ideal.py
     "IdealMaterial",
     "DataMaterial",

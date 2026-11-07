@@ -5,6 +5,7 @@
 ![Stars](https://img.shields.io/github/stars/optiland/optiland.svg)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.14588961.svg)](https://doi.org/10.5281/zenodo.14588961)
+[![JOSS](https://joss.theoj.org/papers/10.21105/joss.11170/status.svg)](https://doi.org/10.21105/joss.11170)
 [![Python Versions](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14%20-blue)](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14%20-blue)
 
 
@@ -123,6 +124,7 @@ For more details, see the [installation guide](https://www.optiland.org/docs/ins
 | **📊 Optical Analysis** | Generate spot diagrams, wavefront error maps, ray fans, PSF/MTF plots, Zernike decompositions, distortion plots, etc. |
 | **🧠 Optimization** | Local & global optimizers, autograd support, operand-based merit functions, and GlassExpert for categorical variable search. |
 | **📈 Tolerancing** | Monte Carlo and parametric sensitivity analysis to evaluate robustness and manufacturability. |
+| **🏭 Manufacturing Drawings** | Generate ISO 10110 fabrication drawings (PDF, PNG, DXF) with tolerance and glass-quality annotations for each lens element. |
 | **📚 Material Library** | Integrated access to refractiveindex.info. Support for custom dispersion models and material creation. |
 | **🖼️ Visualization** | 2D plots via matplotlib, 3D interactive scenes with VTK, and debugging tools to inspect ray behavior. |
 | **🧩 Interoperability** | Import/Export Zemax (.zmx), CODE V (.seq), and OSLO (.len) files, save/load systems in JSON, use full Python API for scripting and automation. |
@@ -191,6 +193,28 @@ We curate issues specifically for new contributors. Click the badges below to fi
 We welcome contributions of all kinds - features, bugfixes, docs, and discussions! 🎉
 
 To get started, please check out the [contributing guide](./CONTRIBUTING.md) for best practices and coordination tips.
+
+
+## Citing Optiland
+
+If you use Optiland in your work, please cite our [JOSS paper](https://doi.org/10.21105/joss.11170):
+
+```bibtex
+@article{Harrison2026,
+  doi = {10.21105/joss.11170},
+  url = {https://doi.org/10.21105/joss.11170},
+  year = {2026},
+  publisher = {The Open Journal},
+  volume = {11},
+  number = {127},
+  pages = {11170},
+  author = {Harrison, Kramer and Mendes, Manuel Fragata and Haasjes, Corné and Hein, Grégoire},
+  title = {Optiland: Open-Source Optical Design Software in Python},
+  journal = {Journal of Open Source Software}
+}
+```
+
+GitHub's "Cite this repository" button uses [`CITATION.cff`](./CITATION.cff).
 
 
 ## License
