@@ -60,6 +60,13 @@ def _partials(inputs: tuple[Tensor, ...], distance: Tensor, regular: Tensor) -> 
     safe = regular & (denominator != 0) & torch.isfinite(denominator)
     inverse = torch.where(safe, 1.0, 0.0) / torch.where(safe, denominator, 1.0)
     dx, dy, dz = -u * inverse, -v * inverse, -g * inverse
+    # For a nearly flat surface z + t*N loses digits by cancellation. The surface
+    # equation also gives w = r2 / (R - g), where nothing cancels if R and g
+    # differ in sign (the sheet through the vertex). The far sheet, R = 0 and
+    # inactive lanes keep z + t*N.
+    on_vertex_sheet = radius * g < 0
+    sag = (u * u + v * v) / torch.where(on_vertex_sheet, radius - g, 1.0)
+    w = torch.where(on_vertex_sheet, sag, w)
     return dx, dy, dz, dx * t, dy * t, dz * t, w * inverse, -0.5 * w * w * inverse
 
 
@@ -152,6 +159,25 @@ class _ConicCPU(torch.autograd.Function):
         )
 
 
+class _ConicNative(_ConicCPU):
+    """Use native Torch forward values and the same implicit derivative.
+
+    Autograd through the root formula loses digits when the hit is much closer
+    to the surface than the ray origin, e.g. dt/dR and dt/dk of a nearly flat
+    surface. Forward is pure Torch, so Torch can generate the vmap rule.
+    """
+
+    generate_vmap_rule = True
+    vmap = torch.autograd.Function.vmap
+
+    @staticmethod
+    def forward(contains: Callable | None, *inputs: Tensor) -> tuple[Tensor, Tensor]:
+        roots = _conic_candidates(
+            *inputs, torch.where, torch.sqrt, torch.copysign, _epsilon
+        )
+        return _select_distance(roots, inputs[:6], contains, torch.where), roots.regular
+
+
 def _epsilon(value: Tensor) -> float:
     """Use the native arithmetic result's floating dtype."""
     return torch.finfo(value.dtype).eps
@@ -175,12 +201,15 @@ class ConicMixin:
         """Select a finite-conic intersection without changing dtype or device.
 
         See ``AbstractBackend.conic_intersection`` for the numerical contract.
-        CPU float64 tensors may use shared compiled loops with implicit
-        derivatives; other inputs retain native Torch operations and autograd.
+        CPU float64 tensors may use shared compiled loops. Other tensors use
+        native Torch operations. Both take the implicit derivative. Inputs
+        that are not all tensors keep plain autograd through the formula.
         """
         values = (x, y, z, L, M, N)
         if can_fuse_cpu(values, radius, conic):
             return _ConicCPU.apply(contains, *values, radius, conic)[0]
+        if all(isinstance(value, Tensor) for value in (*values, radius, conic)):
+            return _ConicNative.apply(contains, *values, radius, conic)[0]
         # Native where pairs scalar constants with existing tensors. No host
         # scalar tensor construction or device copy is needed for each guard.
         roots = _conic_candidates(

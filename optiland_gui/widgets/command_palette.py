@@ -7,7 +7,7 @@ command palette.  Three public components:
 - :class:`CommandRegistry` — singleton holding all registered commands.
 - :class:`CommandPaletteWidget` — the floating UI panel.
 
-Design notes (from SPEC §2):
+Design notes:
 - Opens/closes with Ctrl+K or Escape.
 - Fuzzy substring matching; highlights matched chars.
 - Empty state shows 5 most-recently-used commands.
@@ -19,6 +19,7 @@ Author: Manuel Fragata Mendes, 2025
 
 from __future__ import annotations
 
+import logging
 import unicodedata
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -44,6 +45,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from optiland_gui.theme.engine import current_theme
+
+logger = logging.getLogger(__name__)
 
 _MAX_RESULTS = 20
 _MAX_RECENT = 5
@@ -250,7 +255,7 @@ class CommandPaletteWidget(QWidget):
         if self._visible:
             return
         self._visible = True
-        self._reposition()
+        self.reposition()
         self._overlay.setGeometry(self.parent().rect())
         self._overlay.show()
         self._overlay.raise_()
@@ -276,7 +281,7 @@ class CommandPaletteWidget(QWidget):
         self._overlay = QWidget(self.parent())
         self._overlay.setObjectName("CommandPaletteOverlay")
         self._overlay.setAttribute(Qt.WA_TransparentForMouseEvents, False)
-        self._overlay.setStyleSheet("background: rgba(0,0,0,120);")
+        self._overlay.setAttribute(Qt.WA_StyledBackground, True)
         self._overlay.hide()
         self._overlay.mousePressEvent = lambda e: self.close_palette()  # type: ignore[method-assign]
 
@@ -284,15 +289,6 @@ class CommandPaletteWidget(QWidget):
         self.setObjectName("CommandPaletteWidget")
         self.setFixedWidth(_PALETTE_WIDTH)
         self.setAttribute(Qt.WA_StyledBackground, True)
-        self.setStyleSheet(
-            """
-            QWidget#CommandPaletteWidget {
-                background-color: #252526;
-                border-radius: 10px;
-                border: 1px solid #3C3C3C;
-            }
-            """
-        )
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 8)
@@ -302,43 +298,11 @@ class CommandPaletteWidget(QWidget):
         self._search_input = QLineEdit()
         self._search_input.setObjectName("PaletteSearchInput")
         self._search_input.setPlaceholderText("Search commands…")
-        self._search_input.setStyleSheet(
-            """
-            QLineEdit#PaletteSearchInput {
-                background: transparent;
-                border: none;
-                border-bottom: 1px solid #3C3C3C;
-                color: #E0E0E0;
-                font-size: 14px;
-                padding: 12px 16px;
-            }
-            """
-        )
         layout.addWidget(self._search_input)
 
         # Results list
         self._results_list = QListWidget()
         self._results_list.setObjectName("PaletteResultsList")
-        self._results_list.setStyleSheet(
-            """
-            QListWidget#PaletteResultsList {
-                background: transparent;
-                border: none;
-                outline: none;
-            }
-            QListWidget#PaletteResultsList::item {
-                color: #E0E0E0;
-                padding: 8px 16px;
-                border-left: 3px solid transparent;
-            }
-            QListWidget#PaletteResultsList::item:hover,
-            QListWidget#PaletteResultsList::item:selected {
-                background: rgba(0,122,204,0.15);
-                border-left: 3px solid #007ACC;
-                color: #FFFFFF;
-            }
-            """
-        )
         self._results_list.setMaximumHeight(360)
         layout.addWidget(self._results_list)
 
@@ -361,7 +325,10 @@ class CommandPaletteWidget(QWidget):
     # Positioning and animation
     # ------------------------------------------------------------------
 
-    def _reposition(self) -> None:
+    def reposition(self) -> None:
+        """Centre the open palette on its parent; a closed one stays put."""
+        if not self._visible:
+            return
         pw = self.parent().width()
         x = (pw - _PALETTE_WIDTH) // 2
         y = _PALETTE_TOP_OFFSET
@@ -435,7 +402,7 @@ class CommandPaletteWidget(QWidget):
         if not results:
             item = QListWidgetItem("No results found")
             item.setFlags(Qt.NoItemFlags)
-            item.setForeground(QColor("#888888"))
+            item.setForeground(current_theme().color("text-muted"))
             self._results_list.addItem(item)
             return
 
@@ -443,7 +410,7 @@ class CommandPaletteWidget(QWidget):
         if not query.strip():
             header = QListWidgetItem("  RECENT")
             header.setFlags(Qt.NoItemFlags)
-            header.setForeground(QColor("#888888"))
+            header.setForeground(current_theme().color("text-muted"))
             self._results_list.addItem(header)
 
         for cmd in results:
@@ -478,7 +445,8 @@ class CommandPaletteWidget(QWidget):
         self._record_recent(item.command.name)
         try:
             item.command.callback()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
+            logger.debug("Command failed.", exc_info=True)
             print(f"CommandPalette: error executing '{item.command.name}': {exc}")
 
     def _record_recent(self, name: str) -> None:

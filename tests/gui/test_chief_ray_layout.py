@@ -28,9 +28,14 @@ from optiland_gui.services.layout_rays import (
 )
 from optiland_gui.services.layout_tasks import prepare_2d, prepare_3d
 from optiland_gui.surface_interaction import SurfaceInteractionState
+from optiland_gui.theme.tokens import resolve_tokens
 from optiland_gui.viewer_panel import MatplotlibViewer
 from optiland_gui.widgets.ray_count import RayCountSpinBox
 from tests.gui.test_calculation_jobs import wait_for
+
+# The highlighted chief ray uses the primary text token of each mode.
+CHIEF_DARK = resolve_tokens("dark")["text-primary"]
+CHIEF_LIGHT = resolve_tokens("light")["text-primary"]
 
 
 def progress(*args):
@@ -45,6 +50,7 @@ def test_shared_presenter_needs_no_chief_checkbox(qapp, theme):
     from matplotlib.figure import Figure
 
     from optiland_gui.layout_presenter import present_2d
+    from optiland_gui.layout_scene import LayoutScene2D
 
     figure = Figure()
     canvas = FigureCanvasQTAgg(figure)
@@ -54,8 +60,7 @@ def test_shared_presenter_needs_no_chief_checkbox(qapp, theme):
         ax=figure.add_subplot(),
         current_theme=theme,
         toolbar=SimpleNamespace(finish_navigation=MagicMock()),
-        _preserve_next=False,
-        _user_initiated_view_change=False,
+        scene=LayoutScene2D(),
     )
     data = {
         "name": "Synthetic preview",
@@ -81,7 +86,7 @@ def test_shared_presenter_needs_no_chief_checkbox(qapp, theme):
         for restyle in (False, True):
             present_2d(viewer, data, context, restyle=restyle)
             assert len(viewer.ax.lines) == 1
-            line, normal_color, width, order = viewer._chief_ray_artists[0]
+            line, normal_color, width, order = viewer.scene.chief_rays[0]
             assert line.get_color() == normal_color
             assert line.get_linewidth() == width == 1
             assert line.get_zorder() == order
@@ -158,7 +163,8 @@ def test_one_ray_keeps_lens_outlines_and_image_marker(minimal_optic):
     assert data["extent"][1] > 4
     bodies = [p for p in data["primitives"] if p["role"] == "lens"]
     assert bodies and np.ptp(bodies[0]["xy"][:, 1]) > 8
-    assert data["extent_sources"][3] == "schematic"
+    # The undisplayed rim probes size the image plane as they size the lens.
+    assert data["extent_sources"][3] == "ray_samples"
 
 
 def test_blocked_chief_ends_at_first_blocker(minimal_optic):
@@ -256,8 +262,13 @@ def test_checkbox_restyles_without_jobs_and_latest_choice_survives_result(
         state.set_selected_indices([1])
         serial, token = jobs._serial, connector.document_state.edit_token
         old_data = viewer.layout_job.data
-        line, normal_color, normal_width, order = viewer._chief_ray_artists[0]
-        assert to_rgba(line.get_color()) == to_rgba("#C4CFFF")
+        line, normal_color, normal_width, order = viewer.scene.chief_rays[0]
+        assert not line.get_visible(), "the chief is not drawn by default"
+        assert not viewer.chief_ray_checkbox.isEnabled()
+        viewer.show_chief_checkbox.setChecked(True)
+        assert line.get_visible() and viewer.chief_ray_checkbox.isEnabled()
+        assert viewer.ax.get_xlim() == (0, 35) and viewer.ax.get_ylim() == (-4, 4)
+        assert to_rgba(line.get_color()) == to_rgba(CHIEF_DARK)
         assert line.get_zorder() > order and line.get_linewidth() > normal_width
         trace = MagicMock(side_effect=AssertionError("Display toggle retraced"))
         monkeypatch.setattr(connector.get_optic(), "trace_generic", trace)
@@ -279,18 +290,18 @@ def test_checkbox_restyles_without_jobs_and_latest_choice_survives_result(
             len([p for p in viewer.layout_job.data["primitives"] if p["role"] == "ray"])
             == 5
         )
-        line = viewer._chief_ray_artists[0][0]
-        assert to_rgba(line.get_color()) == to_rgba("#C4CFFF")
+        line = viewer.scene.chief_rays[0][0]
+        assert to_rgba(line.get_color()) == to_rgba(CHIEF_DARK)
         viewer.update_theme("light")
-        assert to_rgba(viewer._chief_ray_artists[0][0].get_color()) == to_rgba(
-            "#101A78"
+        assert to_rgba(viewer.scene.chief_rays[0][0].get_color()) == to_rgba(
+            CHIEF_LIGHT
         )
         assert jobs._serial == serial + 1
         assert viewer.ax.get_xlim() == (0, 35)
         viewer.reset_view()
         assert viewer.ax.get_xlim() != (0, 35)
-        assert to_rgba(viewer._chief_ray_artists[0][0].get_color()) == to_rgba(
-            "#101A78"
+        assert to_rgba(viewer.scene.chief_rays[0][0].get_color()) == to_rgba(
+            CHIEF_LIGHT
         )
         assert jobs._serial == serial + 1
     finally:
@@ -328,3 +339,21 @@ def test_cancelled_one_ray_layout_does_not_start_chief_trace(
     assert trace.call_count == int(cancel_after_probes)
     if cancel_after_probes:
         assert len(trace.call_args.kwargs["Px"]) == 4
+
+
+def test_a_bundle_of_one_ray_is_drawn_without_the_chief_option(qapp, minimal_optic):
+    connector = OptilandConnector()
+    connector.load_optic_from_object(minimal_optic)
+    viewer = MatplotlibViewer(connector)
+    viewer.num_rays_spinbox.setValue(1)
+    viewer.show()
+    try:
+        wait_for(qapp, lambda: viewer.layout_job.data is not None, timeout=30)
+        assert not viewer.show_chief_checkbox.isChecked()
+        (line, *_), *_others = viewer.scene.chief_rays
+        assert line.get_visible()
+    finally:
+        viewer.close()
+        connector.calculation_jobs.shutdown()
+        wait_for(qapp, lambda: connector.calculation_jobs._process is None)
+        viewer.deleteLater()

@@ -32,6 +32,10 @@ For each ``GLAS <name> <solve> <?> <nd> <vd> ...`` line:
    on the ``GLAS`` line, and an ``OptilandMaterialWarning`` names the surface
    and glass. If the line has no nd/vd, import fails with ``ValueError``.
 
+OpticStudio often writes nd = 1.5 and vd = 40 beside the name of a catalog
+glass, whatever the glass is. Beside a name, that pair counts as no nd/vd. An
+explicit model glass with those values is kept.
+
 A glass modelled with vd = 0 is undispersed and becomes an ``IdealMaterial``.
 
 A ``GCAT`` catalog that is not in the material database (see
@@ -106,3 +110,42 @@ Export
 ``AGFMaterial`` to ``GCAT`` and records nd/vd on every ``GLAS`` line, so a
 saved file reloads to the same glasses. A ``Material`` created without a reference exports the glass catalog
 it resolved to.
+
+A surface aperture with no Zemax record, such as a ``PolygonAperture`` or the
+union of a disc and a rectangle, raises ``NotImplementedError`` and no file is
+written.
+
+Pickups
+-------
+
+Pickups are added to ``optic.pickups``, so a picked-up value follows its
+source when the source changes after loading:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 45 35
+
+   * - Pickup
+     - ``.zmx`` line
+     - Optiland pickup
+   * - Radius
+     - ``CURV <c> 4 <source> <scale> <column>``
+     - ``radius``, with the inverse scale (OpticStudio scales the curvature)
+   * - Thickness
+     - ``PZUP <source> <scale> <offset> <column>``
+     - ``thickness``
+   * - Conic
+     - ``PKUP <source> <scale> <column>``
+     - ``conic``
+   * - Glass
+     - ``GLAS <name> 2 <source> ...``
+     - the source's material
+   * - Parameter
+     - ``PPAR <n> <source> <scale> <offset> <column>``
+     - asphere and toroidal coefficients, toroidal radius of rotation,
+       paraxial focal length
+
+A pickup Optiland cannot reproduce warns and keeps the value in the file as a
+fixed value: one from another column, from an ignored surface, to or from a
+coordinate break, a thickness pickup in a system with tilts and decenters, or
+one between surfaces of different types.

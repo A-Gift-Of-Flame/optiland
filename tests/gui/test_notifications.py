@@ -41,7 +41,7 @@ class TestFileServiceNoQMessageBox:
         original = conn.get_optic()
         token = conn.document_state.edit_token
         capture = MagicMock(side_effect=RuntimeError("capture failed"))
-        monkeypatch.setattr(conn, "_capture_optic_state", capture)
+        monkeypatch.setattr(conn.document, "capture", capture)
         destination = tmp_path / "out.json"
         destination.write_bytes(b"previous valid contents")
 
@@ -90,7 +90,10 @@ class TestSidebarNoQMessageBox:
         widget.showWipMessage.connect(messages.append)
 
         # Find a WIP button and click it
-        wip_name = widget._wip_buttons[0]
+        # No workspace is WIP today, so mark one to exercise the signal path.
+        wip_name = "materials"
+        widget._wip_buttons.append(wip_name)
+        widget.refresh_wip_state()
         btn_item = next(
             (b for b in widget._buttons_list if b["name"] == wip_name), None
         )

@@ -7,13 +7,14 @@ Kramer Harrison, 2024
 
 from __future__ import annotations
 
+import importlib
+
 import numpy as np
-import vtk
-from vtk.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
 
 import optiland.backend as be
 from optiland.physical_apertures import RadialAperture
 from optiland.rays import RealRays
+from optiland.visualization import _vtk as vtk
 from optiland.visualization.system.face_color import FaceColored
 from optiland.visualization.system.utils import revolve_contour, transform, transform_3d
 
@@ -51,7 +52,8 @@ class Surface2D(FaceColored):
         surface (Surface): The surface object containing the geometry.
         ray_extent (float): Local radial extent of valid incident ray samples.
         is_image_plane (bool): Use a schematic marker if this image endpoint
-            has no finite physical aperture. Defaults to False.
+            has no finite physical aperture and no valid ray samples.
+            Defaults to False.
 
     Attributes:
         surf (Surface): The surface object containing the geometry.
@@ -68,14 +70,15 @@ class Surface2D(FaceColored):
         self.surf = surface
         self.is_image_plane = is_image_plane
         extent = _finite_aperture_extent(surface)
+        has_rays = bool(be.isfinite(be.array(ray_extent))) and bool(ray_extent > 0)
         if extent is not None:
             self.extent = extent
             self.extent_source = "physical_aperture"
-        elif is_image_plane:
+        elif is_image_plane and not has_rays:
             self.extent = _schematic_image_extent(surface)
             self.extent_source = "schematic"
         else:
-            self.extent = ray_extent if be.isfinite(be.array(ray_extent)) else 0.0
+            self.extent = ray_extent if has_rays else 0.0
             self.extent_source = "ray_samples"
 
     # Maps projection name to the index of the viewing axis in global normal.
@@ -282,10 +285,13 @@ class Surface3D(Surface2D):
 
         # Preserve the original row-major vertex order and vtkPoints float32
         # precision, but avoid one Python/VTK call per coordinate and quad.
+        numpy_support = importlib.import_module("vtk.util.numpy_support")
         points = vtk.vtkPoints()
         num_rows, num_cols = x.shape
         coordinates = np.column_stack((x.ravel(), y.ravel(), z.ravel()))
-        points.SetData(numpy_to_vtk(coordinates.astype(np.float32), deep=True))
+        points.SetData(
+            numpy_support.numpy_to_vtk(coordinates.astype(np.float32), deep=True)
+        )
         point_ids = np.arange(num_rows * num_cols, dtype=np.int64).reshape(x.shape)
         mask = np.asarray(be.to_numpy(mask), dtype=bool)
         inside = mask[:-1, :-1] & mask[1:, :-1] & mask[1:, 1:] & mask[:-1, 1:]
@@ -300,8 +306,8 @@ class Surface3D(Surface2D):
         offsets = np.arange(0, len(quads) + 1, 4, dtype=np.int64)
         cells = vtk.vtkCellArray()
         cells.SetData(
-            numpy_to_vtkIdTypeArray(offsets, deep=True),
-            numpy_to_vtkIdTypeArray(quads, deep=True),
+            numpy_support.numpy_to_vtkIdTypeArray(offsets, deep=True),
+            numpy_support.numpy_to_vtkIdTypeArray(quads, deep=True),
         )
 
         polydata = vtk.vtkPolyData()

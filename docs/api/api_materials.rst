@@ -1,18 +1,16 @@
 Materials
 =========
 
-This section provides a comprehensive overview of the materials available in Optiland.
-A material is a set of properties that define the optical behavior of a medium. Specifically in Optiland, a material defines the refractive
-index and extinction coefficient of a medium at any wavelength. A material may be described simply by refractive index and abbe number, or it may be a more complex
-model based on Sellmeier, or other, coefficients. Optiland provides a wide range of materials, which are outlined here.
+A material defines the refractive index and extinction coefficient of a medium at any wavelength. It may be described simply by
+refractive index and Abbe number, or by a dispersion model with Sellmeier or other coefficients.
 
-Optiland includes a database of common materials based on refrativeindex.info. Any material in this database
+Optiland includes a database of common materials based on refractiveindex.info. Any material in this database
 can be accessed by name via the Material class.
 
 Abbe Material Model
 -------------------
 
-The :class:`~optiland.materials.abbe.AbbeMaterial` class utilizes a robust, data-driven statistical dispersion model to resolve the ambiguity of the two-parameter ($n_d, V_d$) definition. While standard approximations like the "Normal Line" rule often fail for anomalous glasses, Optiland's model is derived from a principal component analysis (PCA) of over 1,000 commercial optical glasses.
+The :class:`~optiland.materials.abbe.AbbeMaterial` class uses a data-driven statistical dispersion model to resolve the ambiguity of the two-parameter ($n_d, V_d$) definition. While standard approximations like the "Normal Line" rule often fail for anomalous glasses, Optiland's model is derived from a principal component analysis (PCA) of over 1,000 commercial optical glasses.
 
 The model construction involves:
 1.  **Dimensionality Reduction:** Using PCA to quantify the effective degrees of freedom in standard optical glasses.
@@ -154,6 +152,50 @@ surfaces and not in image space. Rays that do not reach the next surface
 within ``max_steps`` steps are vignetted. Exporters to other formats reject
 GRIN media.
 
+Materials at Other Conditions
+-----------------------------
+
+:class:`~optiland.materials.at_conditions.MaterialAtConditions` evaluates
+another material at a fixed temperature (°C) and pressure (atm). Every ``n``
+and ``k`` query is forwarded to the wrapped material with those conditions, so
+an optic can be traced with its glasses at another temperature without changing
+the ray trace:
+
+.. code-block:: python
+
+   from optiland.materials import Material, MaterialAtConditions
+
+   glass = MaterialAtConditions(Material("N-BK7"), temperature=40.0)
+   glass.n(0.55)  # equals Material("N-BK7").n(0.55, temperature=40.0, pressure=1.0)
+
+Only a model that depends on the conditions changes with them: a
+:class:`~optiland.materials.material.Material` with thermal coefficients applies
+the Schott dn/dT model, while materials without one, such as
+:class:`~optiland.materials.ideal.IdealMaterial` and
+:class:`~optiland.materials.abbe.AbbeMaterial`, return their normal index.
+The wrapper also forwards the wrapped material's
+:attr:`~optiland.materials.base.BaseMaterial.thermal_expansion`, so a thermal
+analysis reads the CTE straight from it.
+
+Offset Materials
+----------------
+
+:class:`~optiland.materials.offset.OffsetMaterial` wraps another material and
+shifts its d-line index by ``delta_nd`` and its Abbe number by ``delta_vd``.
+The dispersion curve is scaled about the d line, so the relative partial
+dispersions are kept, and the wrapped material is not modified. It models
+melt-to-melt deviations of a glass and is what the ``"index"`` and ``"abbe"``
+tolerances apply (see :doc:`/tolerancing_guide`):
+
+.. code-block:: python
+
+   from optiland.materials import Material, OffsetMaterial
+
+   melt = OffsetMaterial(Material("N-BK7"), delta_nd=0.0005, delta_vd=-0.3)
+
+A non-dispersive material, such as an
+:class:`~optiland.materials.ideal.IdealMaterial`, accepts an index offset only.
+
 Evaluation and Caching
 ----------------------
 
@@ -201,6 +243,7 @@ lookup when an input or tracked parameter requires a fresh gradient graph.
    materials.base
    materials.abbe
    materials.agf
+   materials.at_conditions
    materials.ideal
    materials.gradient_material
    materials.data
@@ -208,5 +251,6 @@ lookup when an input or tracked parameter requires a fresh gradient graph.
    materials.material
    materials.material_spec
    materials.material_utils
+   materials.offset
    materials.catalog
    materials.registry

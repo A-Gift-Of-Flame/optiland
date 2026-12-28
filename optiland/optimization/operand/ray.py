@@ -182,11 +182,9 @@ class RayOperand:
         intercept = optic.surfaces.z[surface_number, 0]
         decenter = optic.surfaces[surface_number].geometry.cs.z
 
-        # For some reason decenter can sometimes be a single-element array.
-        # In that case, retreive the float inside.
-        # This is a workaround until a solution is found.
+        # Preserve a scalar shape without detaching the surface-position gradient.
         if be.is_array_like(decenter):
-            decenter = decenter.item()
+            decenter = be.reshape(decenter, ())
 
         return intercept - decenter
 
@@ -292,10 +290,15 @@ class RayOperand:
             wavelength=wavelength,
         )
 
+        # The recorded rays are global; surface_normal expects the local frame.
+        geometry.cs.localize(rays_at_surface)
+
         # public surface_normal method
         nx, ny, nz = geometry.surface_normal(rays=rays_at_surface)
 
-        return _angle_of_incidence(L_inc, M_inc, N_inc, nx, ny, nz)
+        return _angle_of_incidence(
+            rays_at_surface.L, rays_at_surface.M, rays_at_surface.N, nx, ny, nz
+        )
 
     @staticmethod
     def rms_spot_size(

@@ -4,8 +4,11 @@ refractiveindex.info data files."""
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from .abbe import AbbeMaterial, AbbeMaterialE
 from .agf import AGFMaterial
+from .at_conditions import MaterialAtConditions
 from .base import BaseMaterial
 from .catalog import MaterialCatalog
 from .data import DataMaterial
@@ -24,8 +27,22 @@ from .material_utils import (
     plot_nk,
 )
 from .model_material import ModelMaterial
+from .offset import OffsetMaterial
 from .registry import MaterialRegistry
 from .warnings import OptilandMaterialWarning
+
+if TYPE_CHECKING:
+    from .glass_table import GlassTable
+
+
+def __getattr__(name: str) -> type[GlassTable]:
+    """Lazily expose :class:`GlassTable` (keeps pandas table I/O off import)."""
+    if name == "GlassTable":
+        from .glass_table import GlassTable
+
+        return GlassTable
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     # From abbe.py
@@ -35,6 +52,8 @@ __all__ = [
     "ModelMaterial",
     # From agf.py
     "AGFMaterial",
+    # From at_conditions.py
+    "MaterialAtConditions",
     # From base.py
     "BaseMaterial",
     # From gradient_material.py
@@ -51,6 +70,8 @@ __all__ = [
     # From material_spec.py
     "MatchPolicy",
     "MaterialSpec",
+    # From glass_table.py (lazy)
+    "GlassTable",
     # From material_utils.py
     "downsample_glass_map",
     "get_nd_vd",
@@ -59,6 +80,8 @@ __all__ = [
     "plot_glass_map",
     "plot_nk",
     "find_closest_glass",
+    # From offset.py
+    "OffsetMaterial",
     # From registry.py
     "MaterialRegistry",
     # From warnings.py

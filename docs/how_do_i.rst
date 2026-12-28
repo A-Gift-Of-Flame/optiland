@@ -7,7 +7,7 @@ A task-shaped index. The :ref:`example gallery <example_gallery>` is organized b
 Optiland feature; this page is organized by **what you are trying to do**. Find your
 question, follow the link, copy the pattern.
 
-New to Optiland? Read :doc:`conventions` first — it explains the surface-sequential
+New to Optiland? Read :doc:`conventions` first. It explains the surface-sequential
 model, the "after" rule for ``thickness`` and ``material``, sign conventions, and units.
 Most "why doesn't this work?" questions are answered there.
 
@@ -30,9 +30,18 @@ Build a system
    * - How do I …
      - Where to look
    * - build my first lens from scratch?
-     - :doc:`Tutorial 1a — Optiland for Beginners <examples/Tutorial_1a_Optiland_for_Beginners>`
+     - :doc:`Tutorial 1a: Optiland for Beginners <examples/Tutorial_1a_Optiland_for_Beginners>`
    * - see a whole design carried from requirements to prescription?
-     - :doc:`Tutorial 1e — Design a Doublet End to End <examples/Tutorial_1e_Design_a_Doublet_End_to_End>`
+     - :doc:`Tutorial 1e: Design a Doublet End to End <examples/Tutorial_1e_Design_a_Doublet_End_to_End>`
+   * - get lens starting points from F/#, field and focal length?
+     - :doc:`api/api_design` (``pip install "optiland[design]"``)
+   * - check whether a lens meets its requirements?
+     - ``LensSpec(...).evaluate(lens)``, see :doc:`design_spec_guide`
+   * - search for a lens that meets my requirements?
+     - :ref:`explore() <design_spec_explore>`,
+       :doc:`Tutorial 1g <examples/Tutorial_1g_From_Spec_to_Verified_Lens>`
+   * - estimate how many built lenses meet my requirements?
+     - :ref:`as_built() <design_spec_as_built>`
    * - build a simple singlet?
      - :doc:`gallery/basic_lenses/singlet`
    * - build a cemented doublet?
@@ -104,26 +113,26 @@ Constrain a system
    * - How do I …
      - Where to look
    * - set the aperture stop?
-     - :ref:`conventions — stop, aperture, and pupil <conventions_stop_aperture_pupil>`
+     - :ref:`conventions: stop, aperture, and pupil <conventions_stop_aperture_pupil>`
    * - choose between EPD, f/#, and object-space NA?
-     - :doc:`gallery/miscellaneous/aperture_demo`
+     - :ref:`conventions: stop, aperture, and pupil <conventions_stop_aperture_pupil>`
    * - let the aperture float with the stop diameter?
      - :doc:`gallery/miscellaneous/float_by_stop_size`
    * - set my own semi-diameters instead of the computed ones?
      - :doc:`gallery/miscellaneous/custom_aperture_sizes`
    * - add a physical (clear) aperture to a surface?
-     - :doc:`gallery/miscellaneous/zemax_circular_aperture_demo`
+     - :doc:`gallery/miscellaneous/aperture_demo`
    * - apodize the pupil?
      - :doc:`gallery/miscellaneous/apodization`
    * - specify fields as angles vs. object height?
-     - :ref:`conventions — field specification <conventions_fields>`
+     - :ref:`conventions: field specification <conventions_fields>`
    * - specify fields as paraxial or real image height?
      - :doc:`gallery/miscellaneous/paraxial_image_height_field`,
        :doc:`gallery/miscellaneous/real_image_height_field`
    * - make a system telecentric?
      - :doc:`gallery/specialized_lenses/telecentric_lens`
    * - fix rays that miss the stop in a wide-angle system?
-     - :doc:`gallery/miscellaneous/ray_aiming`
+     - :doc:`ray_aiming`, :doc:`gallery/miscellaneous/ray_aiming`
    * - tie one surface parameter to another (pickups and solves)?
      - :doc:`gallery/optimization/pickups`
 
@@ -182,6 +191,12 @@ Analyze a system
      - :doc:`gallery/analysis/image_simulation`
    * - compute irradiance on a surface?
      - :doc:`gallery/analysis/irradiance`
+   * - see how much light reaches the edge of the field?
+     - :doc:`gallery/analysis/relative_illumination`
+   * - see how focus shifts with temperature?
+     - :doc:`gallery/analysis/thermal_focus_shift`
+   * - model a Gaussian laser beam?
+     - :doc:`Tutorial 1f <examples/Tutorial_1f_Paraxial_Gaussian_Beams>`
    * - inspect pupil aberration?
      - :doc:`gallery/analysis/pupil_aberration`
    * - inspect surface sag?
@@ -219,6 +234,8 @@ Optimize a system
        :doc:`gallery/optimization/basin_hopping`,
        :doc:`gallery/optimization/shgo`,
        :doc:`gallery/optimization/particle_swarm_optimization`
+   * - optimize many starting lenses and compare them?
+     - :doc:`gallery/optimization/multi_start`
    * - optimize aspheric coefficients?
      - :doc:`gallery/optimization/asphere`
    * - optimize a freeform surface?
@@ -251,6 +268,10 @@ Tolerance a system
 
    * - How do I …
      - Where to look
+   * - run a complete tolerance study (tolerances, compensator, sensitivity,
+       Monte Carlo yield)?
+     - :doc:`Tutorial 6d <examples/Tutorial_6d_Complete_Tolerance_Study>`,
+       :doc:`tolerancing_guide`
    * - find which parameters my performance is most sensitive to?
      - :doc:`Tutorial 6a <examples/Tutorial_6a_Tolerancing_Sensitivity_Analysis>`,
        :doc:`gallery/tolerancing/sensitivity`
@@ -258,7 +279,15 @@ Tolerance a system
      - :doc:`Tutorial 6b <examples/Tutorial_6b_Monte_Carlo_Tolerancing_Analysis>`,
        :doc:`gallery/tolerancing/monte_carlo`
    * - add a compensator (e.g. refocus) to the analysis?
-     - :doc:`gallery/tolerancing/compensators`
+     - :doc:`gallery/tolerancing/compensators`,
+       :ref:`Tolerancing Guide: compensators <tolerancing_compensators>`
+   * - find the largest tolerances that keep my performance within a budget?
+     - :doc:`Tutorial 6d <examples/Tutorial_6d_Complete_Tolerance_Study>`
+       (inverse sensitivity)
+   * - apply my shop's standard tolerances to every surface?
+     - :ref:`Tolerancing Guide: tolerance tables <tolerancing_tables>`
+   * - turn ISO 10110 drawing tolerances into a tolerance analysis, or back?
+     - :ref:`Tolerancing Guide: ISO 10110 drawings <tolerancing_iso10110>`
    * - include surface roughness and scattering?
      - :doc:`Tutorial 6c <examples/Tutorial_6c_Roughness_Scattering_and_Extended_Sources>`
    * - produce ISO 10110 fabrication drawings (PDF or DXF) for my lenses?
@@ -275,16 +304,52 @@ Interoperate with other tools
 
    * - How do I …
      - Where to look
+   * - find the Optiland name for an OpticStudio or CODE V term?
+     - :doc:`coming_from_other_tools`
    * - import a Zemax ``.zmx`` file?
-     - :doc:`Tutorial 1d <examples/Tutorial_1d_Saving_and_Loading>`
+     - :doc:`zemax_import`
    * - import a CODE V ``.seq`` file?
      - :doc:`gallery/miscellaneous/codev_import_demo`
    * - import an OSLO ``.len`` file?
-     - :doc:`gallery/miscellaneous/oslo_import_demo`
+     - :doc:`oslo_import`, :doc:`gallery/miscellaneous/oslo_import_demo`
    * - save and reload a system as JSON?
      - :doc:`Tutorial 1d <examples/Tutorial_1d_Saving_and_Loading>`
    * - export a prescription for a report?
      - :doc:`gallery/analysis/prescription`
+   * - let an AI assistant load a lens and run analyses without code?
+     - :ref:`mcp_server`
+   * - get spot, ray fan or distortion results as JSON-ready numbers?
+     - ``SpotDiagram(lens).to_dict()``; also ``RayFan`` and ``Distortion``
+
+----
+
+Illumination, ghosts and stray light
+------------------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 52 48
+
+   * - How do I …
+     - Where to look
+   * - trace light that can hit surfaces in any order?
+     - :doc:`Tutorial 10a <examples/Tutorial_10a_Non_Sequential_and_Illumination>`,
+       :doc:`gallery/nonsequential`
+   * - find ghosts in an imaging lens?
+     - :doc:`gallery/analysis/ghost_analysis` (sequential),
+       :doc:`gallery/nonsequential/ghost_analysis` (non-sequential)
+   * - analyze stray light and scattering?
+     - :doc:`gallery/nonsequential/08_stray_light_analysis`,
+       :doc:`gallery/nonsequential/05_surface_scattering`
+   * - model an LED, a lamp or several sources at once?
+     - :doc:`gallery/nonsequential/02_ray_sources`,
+       :doc:`gallery/nonsequential/07_multi_source_illumination`
+   * - trace a fiber or other extended source through a lens?
+     - :doc:`gallery/extended_sources/beam_shaping_singlet`
+   * - shape a light distribution by optimization?
+     - :doc:`gallery/nonsequential/caustic_freeform`
+   * - check that a non-sequential result can be trusted?
+     - :doc:`gallery/nonsequential/06_simulation_diagnostics`
 
 ----
 
@@ -357,7 +422,7 @@ Extend Optiland
    * - ship my extension as an installable plugin?
      - :doc:`developers_guide/plugin_packages`
    * - understand Optiland's internals before contributing?
-     - :doc:`developers_guide/architecture`
+     - :doc:`developers_guide/codebase_tour`
 
 ----
 
@@ -373,18 +438,20 @@ Visualize
    * - change the plot theme (including dark mode)?
      - :doc:`gallery/miscellaneous/themes`
    * - draw the system in 3D?
+     - ``lens.draw3D()``, see :doc:`quickstart`
+   * - draw a side, top or end view in 2D?
      - :doc:`gallery/miscellaneous/lens_draw_projection`
-   * - model an extended (non-point) source?
-     - :doc:`gallery/extended_sources/beam_shaping_singlet`
    * - use the graphical interface instead of scripting?
      - :doc:`gui_quickstart`
+   * - run Optiland from the command line?
+     - :doc:`command_line`
 
 ----
 
 Not listed here?
 ----------------
 
-If your question is not answered above, it is worth telling us — a missing entry is a
+If your question is not answered above, it is worth telling us. A missing entry is a
 gap in the documentation, not a gap in your understanding. Please
 `open an issue <https://github.com/optiland/optiland/issues>`_ or start a
 `discussion <https://github.com/optiland/optiland/discussions>`_.

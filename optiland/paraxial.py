@@ -22,7 +22,8 @@ import optiland.backend as be
 from optiland import _instrument
 from optiland._deprecation import deprecated
 from optiland._epoch import epoch_memo
-from optiland.paraxial_path import paraxial_seed_key
+from optiland.interactions.abbe_lens_interaction_model import _abbe_ray_matrix
+from optiland.paraxial_path import _is_abbe_lens, paraxial_seed_key
 from optiland.raytrace.paraxial_ray_tracer import ParaxialRayTracer
 
 if TYPE_CHECKING:
@@ -100,8 +101,10 @@ class Paraxial:
         """
         z_start = -1
         wavelength = self.optic.primary_wavelength
-        y, u = self.trace_generic(1.0, 0.0, z_start, wavelength, reverse=True, skip=1)
-        f1 = y[0] / u[-1]
+        _, u = self.trace_generic(1.0, 0.0, z_start, wavelength, reverse=True, skip=1)
+        # y[0] is the height after the last surface, which an Abbe lens changes,
+        # so divide the launch height instead.
+        f1 = 1.0 / u[-1]
         return f1[0]
 
     @_memo
@@ -569,7 +572,19 @@ class Paraxial:
             obj_z = self.optic.object_surface.geometry.cs.z
             z = self.entrance_pupil_axial_position(path=path) - obj_z
             ya = 0
-            ua = EPD / (2 * z)
+            if bool(be.all(be.isfinite(z))):
+                ua = EPD / (2 * z)
+            else:
+                # Entrance pupil at infinity (object-space telecentric):
+                # EPD / (2 z) is inf / inf. The aperture fixes the slope.
+                ua = self.optic.aperture.object_space_marginal_slope(self)
+                if ua is None:
+                    raise ValueError(
+                        "The entrance pupil is at infinity and the "
+                        f"'{self.optic.aperture.ap_type}' aperture does not fix "
+                        "the object-space cone. Use an 'objectNA' or "
+                        "'float_by_stop_size' aperture."
+                    )
 
         wavelength = self.optic.primary_wavelength
         return self.trace_generic(ya, ua, obj_z, wavelength, path=path)
@@ -801,6 +816,11 @@ class Paraxial:
         # device. R is unsuitable, as it is infinite for a plane surface.
         zero = n[k] * 0.0
         one = zero + 1.0
+
+        if _is_abbe_lens(surface):
+            f = focal_sign * surface.interaction_model.f
+            A, B, C, D = _abbe_ray_matrix(f, n[k - 1], n[k])
+            return be.stack([be.stack([A, B]), be.stack([C, D])])
 
         if surface.interaction_model.is_reflective:
             D = -one

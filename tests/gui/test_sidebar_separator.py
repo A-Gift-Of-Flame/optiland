@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -14,6 +13,7 @@ from PySide6.QtWidgets import QDockWidget, QMainWindow, QStyle, QTextEdit, QWidg
 
 from optiland_gui.main_window import MainWindow
 from optiland_gui.panel_manager import PanelManager
+from optiland_gui.theme import render_mode_qss
 
 
 class SeparatorWindow(MainWindow):
@@ -48,6 +48,12 @@ class SeparatorWindow(MainWindow):
             viewer2D=SimpleNamespace(plot_optic=MagicMock()),
             viewer3D=SimpleNamespace(render_optic=MagicMock()),
         )
+        nested = QMainWindow(self)
+        manager.python_terminal = SimpleNamespace(
+            dock_area=nested,
+            editor_dock=QDockWidget("Script Editor", nested),
+            console_dock=QDockWidget("Console", nested),
+        )
 
     showEvent = QMainWindow.showEvent
     resizeEvent = QMainWindow.resizeEvent
@@ -60,8 +66,7 @@ class SeparatorWindow(MainWindow):
 @pytest.fixture(params=["light", "dark"])
 def separator_window(qapp, request):
     window = SeparatorWindow()
-    styles = Path(__file__).parents[2] / "optiland_gui/resources/styles"
-    window.setStyleSheet((styles / f"{request.param}_theme.qss").read_text())
+    window.setStyleSheet(render_mode_qss(request.param))
     window._setup_layout()
     window.show()
     window.resizeDocks([window.panel_manager.sidebar], [100], Qt.Horizontal)
@@ -82,7 +87,9 @@ def assert_single_separator(window):
             window.panel_manager.system_properties_dock,
             window.panel_manager.optimization_dock,
         )
-        if window.rect().intersects(QRect(dock.mapTo(window, QPoint()), dock.size()))
+        # Workspaces park the panels they do not use as hidden tabs.
+        if not dock.isHidden()
+        and window.rect().intersects(QRect(dock.mapTo(window, QPoint()), dock.size()))
     )
     separator = window.style().pixelMetric(
         QStyle.PM_DockWidgetSeparatorExtent, None, window

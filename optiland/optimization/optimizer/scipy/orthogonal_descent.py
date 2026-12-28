@@ -11,9 +11,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from optiland.optimization.failure import reject_hard_constraints
-from optiland.optimization.optimizer.base import BaseOptimizer
 from scipy.optimize import minimize_scalar
+
+import optiland.backend as be
+from optiland.optimization.failure import MACHINE_ERRORS, reject_hard_constraints
+from optiland.optimization.optimizer.base import BaseOptimizer
 
 from ..live_plotter import LiveOptimizationPlotter
 
@@ -80,7 +82,8 @@ class OrthogonalDescent(BaseOptimizer):
         Args:
             generic_var: The GenericVariable instance to optimize.
         """
-        val_start = generic_var.value.item()
+        # A value can be a plain float as well as a backend array.
+        val_start = be.to_numpy(generic_var.value).item()
 
         # Calculate initial cost
         f_start = self.problem.rss().item()
@@ -100,6 +103,8 @@ class OrthogonalDescent(BaseOptimizer):
                 generic_var.update(x)
                 self.problem.update_optics()
                 return self.problem.rss().item()
+            except MACHINE_ERRORS:
+                raise
             except Exception:
                 return 1e20
 

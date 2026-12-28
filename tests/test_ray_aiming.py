@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+import dataclasses
 import math
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 
 import optiland.backend as be
+from optiland.analysis import Distortion
 from optiland.coordinate_system import CoordinateSystem
+from optiland.distribution import create_distribution
 from optiland.materials.ideal import IdealMaterial
 from optiland.optic import Optic
 from optiland.physical_apertures.radial import RadialAperture
 from optiland.rays import RealRays
+from optiland.rays.ray_aiming._calibration import BatchCalibration
+from optiland.rays.ray_aiming._stop_solver import StopSolver
 from optiland.rays.ray_aiming.initialization import (
     ParaxialReferenceStrategy,
     RealReferenceStrategy,
@@ -28,7 +34,7 @@ from optiland.samples.objectives import (
 )
 from optiland.samples.simple import Edmund_49_847, SingletStopSurf2
 
-from .utils import assert_allclose
+from .utils import assert_allclose, assert_bits_equal
 
 
 def test_iterative_aimer_infinite(set_test_backend):
@@ -111,7 +117,7 @@ def test_robust_aimer_initialization(set_test_backend):
     assert aimer._iterative.max_iter == 30
     assert aimer._iterative.tol == 1e-7
     assert aimer.scale_fields is False
-    assert isinstance(aimer._paraxial, type(aimer._iterative._paraxial_aimer))
+    assert aimer.last_report is None
 
 
 def test_integration_via_optic(set_test_backend):
@@ -500,7 +506,7 @@ from optiland.rays.ray_aiming.initialization import (  # noqa: E402
 from optiland.rays.ray_aiming.parameterization import (  # noqa: E402
     LaunchParameterization,
 )
-from optiland.rays.ray_aiming.pupil_map import PupilMap  # noqa: E402
+from optiland.rays.ray_aiming.pupil_map import PupilMap, PupilMapCache  # noqa: E402
 from optiland.samples.lithography import UVProjectionLens  # noqa: E402
 
 _WIDE_ANGLE_SAMPLES = [
@@ -535,7 +541,7 @@ def test_pupil_map_seed_affine_arithmetic(set_test_backend):
     assert_allclose(N, [1.0, 1.0])
 
 
-def test_robust_aimer_chief_ray_matches_field_angle_per_field(set_test_backend):
+def test_robust_aimer_chief_ray_matches_field_angle_per_field():
     """Regression test: for an infinite-conjugate (angle field) system, the
     chief-ray direction cosines are fixed purely by the field angle (no
     refraction occurs before the first surface), so they must equal
@@ -544,10 +550,12 @@ def test_robust_aimer_chief_ray_matches_field_angle_per_field(set_test_backend):
     a field-marching warm start reused another field's fixed launch
     components (direction, for infinite conjugates) instead of recomputing
     them for the actual target field."""
+    # NumPy only: the robust aimer's torch path on this lens is covered by
+    # test_robust_aimer_converges_cold_all_fields[backend=torch-WideAngle170FOV],
+    # and this check is backend-independent logic that costs ~10 s on torch.
     optic = WideAngle170FOV()
     aimer = RobustRayAimer(optic)
-    stop_idx = optic.surfaces.stop_index
-    is_inf = True
+    zero = be.array([0.0])
 
     raw_degrees = [f.y for f in optic.fields.fields]
     coords = optic.fields.get_field_coords()
@@ -558,10 +566,10 @@ def test_robust_aimer_chief_ray_matches_field_angle_per_field(set_test_backend):
         # Fresh aimer per field: no cross-field warm start available, so
         # this also exercises the cold chief-ray marching fallback.
         aimer_fresh = RobustRayAimer(WideAngle170FOV())
-        chief, _strategy, _report = aimer_fresh._solve_chief(
-            Hx, Hy, optic.primary_wavelength, stop_idx, is_inf, None
+        _, _, _, L, M, N = aimer_fresh.aim_rays(
+            (Hx, Hy), optic.primary_wavelength, (zero, zero)
         )
-        _, _, _, L, M, N = chief
+        M, N = M[0], N[0]
         assert_allclose(M, math.sin(math.radians(deg)), atol=1e-6)
         assert_allclose(N, math.cos(math.radians(deg)), atol=1e-6)
         seen_M.append(M)
@@ -629,10 +637,13 @@ def test_robust_aimer_converges_cold_all_fields(set_test_backend, build):
         assert valid.any(), f"all rays vignetted for field ({Hx}, {Hy})"
 
 
-def test_robust_aimer_isolated_extreme_field_converges_cold(set_test_backend):
+def test_robust_aimer_isolated_extreme_field_converges_cold():
     """G1: the same cold-convergence guarantee holds even when the extreme
     field is aimed in complete isolation -- i.e. with no smaller field ever
     solved first to warm-start the cache via field marching."""
+    # NumPy only: the robust aimer's torch path on this lens is covered by
+    # test_robust_aimer_converges_cold_all_fields[backend=torch-WideAngle170FOV],
+    # and this check is backend-independent logic that costs ~10 s on torch.
     optic = WideAngle170FOV()
     aimer = RobustRayAimer(optic)
     dist = create_distribution("hexapolar")
@@ -646,8 +657,11 @@ def test_robust_aimer_isolated_extreme_field_converges_cold(set_test_backend):
     assert valid.any()
 
 
-def test_robust_aimer_direction_cosines_unit_norm(set_test_backend):
+def test_robust_aimer_direction_cosines_unit_norm():
     """G3: L^2 + M^2 + N^2 == 1 for every non-vignetted aimed ray."""
+    # NumPy only: the robust aimer's torch path on this lens is covered by
+    # test_robust_aimer_converges_cold_all_fields[backend=torch-WideAngle170FOV],
+    # and this check is backend-independent logic that costs ~10 s on torch.
     optic = WideAngle170FOV()
     aimer = RobustRayAimer(optic)
     dist = create_distribution("hexapolar")
@@ -724,47 +738,198 @@ def test_robust_aimer_raises_when_every_ray_fails(set_test_backend):
 
 def test_robust_aimer_warm_start_after_perturbation(set_test_backend):
     """G6: after the first (cold) call, a small system perturbation must
-    recalibrate the chief ray in very few Newton iterations, since the
-    warm-started seed is already close to the new solution."""
+    recalibrate the chief ray from the earlier one, in very few steps."""
     optic = CookeTriplet()
     aimer = RobustRayAimer(optic)
-    Hx, Hy = 0.0, 0.7
-    wl = optic.primary_wavelength
-    stop_idx = optic.surfaces.stop_index
-    is_inf = getattr(optic.object_surface, "is_infinite", False)
-
-    aimer._solve_chief(Hx, Hy, wl, stop_idx, is_inf, None)
-    cold_iters = aimer._iterative.last_iterations
-
-    aimer.aim_rays((Hx, Hy), wl, (be.array([0.0]), be.array([0.0])))
-    seed_map = aimer._cache.get_stale(Hx, Hy, wl)
-
-    # Small perturbation -- warm-started calibration should now need only a
-    # couple of Newton iterations for the chief ray, not a cold re-solve.
+    call = ((0.0, 0.7), optic.primary_wavelength, (be.array([0.0]), be.array([0.0])))
+    aimer.aim_rays(*call)
     optic.updater.set_radius(optic.surfaces.radii[1] * 1.001, 1)
-    aimer._solve_chief(Hx, Hy, wl, stop_idx, is_inf, seed_map)
 
-    assert aimer._iterative.last_iterations <= 2
-    assert aimer._iterative.last_iterations <= cold_iters
+    steps = []
+    newton = StopSolver.newton
+
+    def counted(self, *args):
+        end = newton(self, *args)
+        steps.append(int(end.steps.max()))
+        return end
+
+    with patch.object(StopSolver, "newton", counted):
+        aimer.aim_rays(*call)
+        warm = steps[0]  # The chief rays are solved first.
+        steps.clear()
+        RobustRayAimer(optic).aim_rays(*call)
+    assert aimer.last_report.field_reports[0].chief_seed_strategy == "warm_map"
+    assert warm <= steps[0]
+    assert warm <= 3
 
 
 def test_robust_aimer_reuses_pupil_map_across_pupil_distributions(set_test_backend):
     """D3: the same field/wavelength with two different pupil distributions
-    (and no intervening system change) must reuse the cached PupilMap
-    instance rather than recalibrating."""
+    (and no intervening system change) must reuse the stored pupil map rather
+    than recalibrating."""
     optic = CookeTriplet()
     aimer = RobustRayAimer(optic)
-    Hx, Hy = 0.0, 0.7
+    call = (0.0, 0.7), optic.primary_wavelength
+
+    aimer.aim_rays(*call, (be.array([0.0]), be.array([0.0])))
+    assert aimer.last_report.field_reports[0].calibration_used
+
+    with patch.object(BatchCalibration, "run", side_effect=AssertionError):
+        aimer.aim_rays(*call, (be.array([0.3, -0.3]), be.array([0.2, -0.2])))
+    assert aimer.last_report.field_reports[0].used_cached_map
+    assert len(aimer._engine._store) == 1
+
+
+def _robust_cooke_triplet():
+    """CookeTriplet with a tight robust aimer, so that two solves of the same
+    field agree to about 1e-13 mm."""
+    optic = CookeTriplet()
+    optic.ray_tracer.set_aiming("robust", max_iter=50, tol=1e-10)
+    return optic
+
+
+def _chief_height_y(optic, Hy):
+    """y of the chief ray (Hx = 0, Px = Py = 0) at the image surface."""
+    rays = optic.ray_tracer.trace_generic(0.0, Hy, 0.0, 0.0, 0.55)
+    return float(be.to_numpy(rays.y)[0])
+
+
+def test_pupil_map_cache_fresh_only_for_the_stored_field(set_test_backend):
+    """A map stored for one field is not fresh for another field in the same
+    6-decimal bin, but it is still returned as a warm-start seed."""
+    optic = CookeTriplet()
+    cache = PupilMapCache()
     wl = optic.primary_wavelength
+    Hx, Hy = 0.0, 0.5
+    near_Hy = Hy + 1e-7  # same bin: round(near_Hy, 6) == round(Hy, 6)
+    assert round(near_Hy, 6) == round(Hy, 6)
 
-    aimer.aim_rays((Hx, Hy), wl, (be.array([0.0]), be.array([0.0])))
-    pmap_first = aimer._cache.get_fresh(Hx, Hy, wl)
-    assert isinstance(pmap_first, PupilMap)
+    param = LaunchParameterization.for_optic(optic, True)
+    pmap = PupilMap((0.0, 0.0, -1.0, 0.0, 0.0, 1.0), ((1.0, 0.0), (0.0, 1.0)), param)
+    cache.sync(optic)
+    cache.put(Hx, Hy, wl, pmap)
 
-    aimer.aim_rays((Hx, Hy), wl, (be.array([0.3, -0.3]), be.array([0.2, -0.2])))
-    pmap_second = aimer._cache.get_fresh(Hx, Hy, wl)
+    assert cache.get_fresh(Hx, near_Hy, wl) is None
+    assert cache.get_stale(Hx, near_Hy, wl) is pmap
+    assert cache.get_fresh(Hx, Hy, wl) is pmap
 
-    assert pmap_second is pmap_first
+    # Same field, wavelength in the same bin: the field is what is compared,
+    # so the map is still fresh.
+    near_wl = wl + 1e-7
+    assert round(near_wl, 6) == round(wl, 6)
+    assert cache.get_fresh(Hx, Hy, near_wl) is pmap
+
+
+def test_stored_pupil_map_is_fresh_only_for_its_own_field(set_test_backend):
+    """The aimer calibrates a field again unless it is exactly the stored one."""
+    optic = CookeTriplet()
+    aimer = RobustRayAimer(optic)
+    wl, chief = optic.primary_wavelength, (be.array([0.0]), be.array([0.0]))
+    fresh = []
+    for Hy, wavelength in ((0.5, wl), (0.5 + 1e-7, wl), (0.5, wl), (0.5, wl + 1e-7)):
+        aimer.aim_rays((0.0, Hy), wavelength, chief)
+        fresh.append(aimer.last_report.field_reports[0].used_cached_map)
+    assert fresh == [False, False, True, False]
+
+
+def test_robust_aimer_nearby_fields_get_their_own_rays(set_test_backend):
+    """Fields in the same 6-decimal rounding bin are traced for their own
+    field, in a later call and inside one call, and match a fresh lens."""
+    Hy, near_Hy = 0.5, 0.5 + 1e-7
+    assert round(near_Hy, 6) == round(Hy, 6)
+
+    y_fresh = _chief_height_y(_robust_cooke_triplet(), near_Hy)
+
+    # Later call on the same lens.
+    optic = _robust_cooke_triplet()
+    y_first = _chief_height_y(optic, Hy)
+    y_later = _chief_height_y(optic, near_Hy)
+    assert abs(y_later - y_first) > 1e-7
+    assert_allclose(y_later, y_fresh, rtol=1e-9, atol=1e-9)
+
+    # Both fields inside one call.
+    rays = _robust_cooke_triplet().ray_tracer.trace_generic(
+        be.zeros(2), be.array([Hy, near_Hy]), be.zeros(2), be.zeros(2), 0.55
+    )
+    y_pair = be.to_numpy(rays.y)
+    assert abs(y_pair[1] - y_pair[0]) > 1e-7
+    assert_allclose(y_pair[1], y_fresh, rtol=1e-9, atol=1e-9)
+
+
+def test_robust_aimer_returning_to_the_first_field_repeats_its_result(
+    set_test_backend,
+):
+    """After a field of the same rounding bin replaced the cached map, tracing
+    the first field again recalibrates it and gives the first result."""
+    optic = _robust_cooke_triplet()
+    y_first = _chief_height_y(optic, 0.5)
+    _chief_height_y(optic, 0.5 + 1e-7)
+    assert_allclose(_chief_height_y(optic, 0.5), y_first, rtol=1e-9, atol=1e-9)
+
+
+def test_distortion_robust_aiming_is_finite_and_matches_iterative(
+    set_test_backend,
+):
+    """Distortion fits its model at fields (0, 0), (0, 1e-10) and (1e-10, 0),
+    which share one rounding bin; with robust aiming it must stay finite and,
+    at a tight tolerance, agree with iterative aiming."""
+    robust = Distortion(_robust_cooke_triplet(), wavelengths="primary", num_points=8)
+    values = be.to_numpy(robust.data[0])
+    assert values.shape == (8,)
+    assert np.all(np.isfinite(values))
+
+    optic = CookeTriplet()
+    optic.ray_tracer.set_aiming("iterative", max_iter=50, tol=1e-10)
+    iterative = Distortion(optic, wavelengths="primary", num_points=8)
+    assert_allclose(values, be.to_numpy(iterative.data[0]), rtol=1e-7, atol=1e-8)
+
+
+def _with_stop_shift(lens, stop_dy):
+    optic = lens()
+    optic.surfaces[optic.surfaces.stop_index].geometry.cs.y = stop_dy
+    return optic
+
+
+@pytest.mark.parametrize(
+    "stop_dy, Hy", [(0.0, 1e-8), (0.0, 1e-7), (0.05, 1e-8)]
+)
+def test_robust_aimer_near_axis_chief_moves_by_the_exact_amount(
+    set_test_backend, stop_dy, Hy
+):
+    """After the axis field, a field very close to it has a chief ray that
+    moves by a tiny amount. At the default tolerance the aimer must still get
+    that amount right, also with a decentered stop."""
+    optic = _with_stop_shift(CookeTriplet, stop_dy)
+    optic.ray_tracer.set_aiming("robust")
+    y0 = _chief_height_y(optic, 0.0)
+    shift = _chief_height_y(optic, Hy) - y0
+
+    reference = _with_stop_shift(CookeTriplet, stop_dy)
+    reference.ray_tracer.set_aiming("iterative", max_iter=50, tol=1e-12)
+    ref_shift = _chief_height_y(reference, Hy) - _chief_height_y(reference, 0.0)
+    assert_allclose(shift, ref_shift, rtol=1e-6, atol=0.0)
+
+
+@pytest.mark.parametrize(
+    "lens, stop_dy",
+    [(CookeTriplet, 0.0), (CookeTriplet, 0.05), (ReverseTelephoto, 0.01)],
+)
+def test_distortion_robust_default_tolerance_matches_tight_tolerance(
+    set_test_backend, lens, stop_dy
+):
+    """Distortion fits its plate scale on a field of 1e-10, so a stop miss
+    just below the default tolerance must not reach the result."""
+    default = _with_stop_shift(lens, stop_dy)
+    default.ray_tracer.set_aiming("robust")
+    tight = _with_stop_shift(lens, stop_dy)
+    tight.ray_tracer.set_aiming("robust", max_iter=50, tol=1e-10)
+    values = be.to_numpy(
+        Distortion(default, wavelengths="primary", num_points=4).data[0]
+    )
+    reference = be.to_numpy(
+        Distortion(tight, wavelengths="primary", num_points=4).data[0]
+    )
+    assert_allclose(values, reference, rtol=0.0, atol=1e-3)
 
 
 @pytest.mark.parametrize(
@@ -1126,3 +1291,236 @@ def test_decentered_stop_fills_pupil_issue654(set_test_backend):
     assert r_local.max() > 0.9
     assert not np.any(np.isnan(be.to_numpy(rays.y).ravel()))
     assert np.all(be.to_numpy(rays.i).ravel() > 0.0)
+
+
+def _singlet_behind_flat_stop() -> Optic:
+    """A flat stop in air, then a singlet (infinite object)."""
+    optic = Optic()
+    surfaces = [
+        (be.inf, be.inf, "air"),
+        (be.inf, 2.0, "air"),
+        (50.0, 4.0, "N-BK7"),
+        (-50.0, 45.0, "air"),
+        (be.inf, 0.0, "air"),
+    ]
+    for i, (radius, thickness, material) in enumerate(surfaces):
+        optic.surfaces.add(
+            index=i,
+            radius=radius,
+            thickness=thickness,
+            material=material,
+            is_stop=(i == 1),
+        )
+    optic.set_aperture("EPD", 10.0)
+    optic.fields.set_type("angle")
+    optic.fields.add(y=0)
+    optic.fields.add(y=5)
+    optic.wavelengths.add(value=0.55, is_primary=True)
+    return optic
+
+
+def _cooke_thickness_before_stop(p):
+    optic = CookeTriplet()
+    optic.updater.set_thickness(optic.surfaces[1].thickness + p, 1)
+    return optic
+
+
+def _cooke_index_before_stop(p):
+    optic = CookeTriplet()
+    glass = IdealMaterial(n=1.6)
+    glass.index = 1.6 + be.atleast_1d(p)
+    optic.surfaces[1].material_post = glass
+    return optic
+
+
+def _cooke_stop_diameter(p):
+    optic = CookeTriplet()
+    optic.set_aperture("float_by_stop_size", 7.0 + p)
+    return optic
+
+
+def _singlet_stop_decenter(p):
+    optic = _singlet_behind_flat_stop()
+    optic.surfaces[1].geometry.cs.y = p
+    return optic
+
+
+@pytest.mark.parametrize("aiming", ["iterative", "robust"])
+@pytest.mark.parametrize(
+    "build",
+    [
+        _cooke_thickness_before_stop,
+        _cooke_index_before_stop,
+        _cooke_stop_diameter,
+        _singlet_stop_decenter,
+    ],
+)
+def test_aimed_ray_gradient_matches_finite_difference(set_test_backend, build, aiming):
+    """The gradient must follow the stop radius (the aiming target), and a
+    decenter of the stop of exactly zero, where the first guess is accepted.
+    Asking for it must not move the rays."""
+    if be.get_backend() != "torch":
+        pytest.skip("Autograd check only applies to the torch backend.")
+    import torch
+
+    # A wavelength tensor of length 1 is reused by all traces of the aiming.
+    wavelength = torch.tensor([0.55], dtype=torch.float64)
+
+    def trace_y(p):
+        optic = build(p)
+        optic.ray_tracer.set_aiming(aiming, tol=1e-12, max_iter=50)
+        rays = optic.trace(0.0, 1.0, wavelength, num_rays=6, distribution="hexapolar")
+        return rays.y
+
+    p = torch.tensor(0.0, dtype=torch.float64, requires_grad=True)
+    y = trace_y(p)
+    (autograd,) = torch.autograd.grad(y.mean(), p)
+    h = 1e-4
+    with torch.no_grad():
+        fd = (trace_y(p + h).mean() - trace_y(p - h).mean()) / (2 * h)
+        assert_bits_equal(y, trace_y(p))
+    assert_allclose(autograd, fd, rtol=1e-4)
+
+
+def _lens_with_unreachable_rim_rays() -> Optic:
+    """Made-up lens: at 20 deg, some rays at the top of the pupil rim cannot
+    reach their place on the stop."""
+    optic = Optic()
+    optic.surfaces.add(index=0, thickness=np.inf)
+    optic.surfaces.add(
+        index=1, radius=8.0, thickness=2.0, material=IdealMaterial(n=1.65)
+    )
+    optic.surfaces.add(index=2, radius=4.0, thickness=0.35)
+    optic.surfaces.add(index=3, radius=np.inf, thickness=3.0, is_stop=True)
+    optic.surfaces.add(
+        index=4, radius=-6.0, thickness=2.0, material=IdealMaterial(n=1.5)
+    )
+    optic.surfaces.add(index=5, radius=np.inf, thickness=4.0)
+    optic.surfaces.add(index=6)
+    optic.set_aperture("EPD", 4.2)
+    optic.fields.set_type("angle")
+    optic.fields.add(y=0.0)
+    optic.fields.add(y=20.0)
+    optic.wavelengths.add(0.55, is_primary=True)
+    return optic
+
+
+def test_iterative_report_names_the_rays_that_did_not_converge(set_test_backend):
+    """After the aimer raises, the report says which rays did not converge."""
+    optic = _lens_with_unreachable_rim_rays()
+    optic.ray_tracer.set_aiming("iterative")
+    generator = optic.ray_tracer.ray_generator
+    pupil = create_distribution("hexapolar")
+    pupil.generate_points(6)
+    Px, Py = be.to_numpy(pupil.x), be.to_numpy(pupil.y)
+
+    with pytest.raises(ValueError, match="failed to converge"):
+        generator.generate_rays(0.0, 1.0, Px, Py, 0.55)
+    report = generator.aimer.last_report
+
+    mask = report.converged_mask
+    assert isinstance(mask, np.ndarray)
+    assert mask.dtype == bool
+    assert mask.shape == (report.num_rays,)
+    assert int(mask.sum()) == report.num_converged < report.num_rays
+    # The mask is left out of the comparison of reports.
+    assert dataclasses.replace(report, converged_mask=None) == report
+
+    # The rays marked True converge together, without the others ...
+    generator.generate_rays(0.0, 1.0, Px[mask], Py[mask], 0.55)
+    assert generator.aimer.last_report.converged
+    # ... and each ray marked False fails also when it is aimed alone.
+    for i in np.flatnonzero(~mask):
+        with pytest.raises(ValueError, match="failed to converge"):
+            generator.generate_rays(0.0, 1.0, Px[i : i + 1], Py[i : i + 1], 0.55)
+
+
+def _finite_object_lens(object_distance=300.0, decenter=0.0, field_type="angle"):
+    """Two singlets around a flat stop, the object at a finite distance."""
+    optic = Optic()
+    surfaces = [
+        (be.inf, object_distance, "air"),
+        (40.0, 4.0, "N-BK7"),
+        (-200.0, 3.0, "air"),
+        (be.inf, 3.0, "air"),
+        (-50.0, 2.0, "N-SF11"),
+        (-120.0, 40.0, "air"),
+        (be.inf, 0.0, "air"),
+    ]
+    for i, (radius, thickness, material) in enumerate(surfaces):
+        optic.surfaces.add(
+            index=i,
+            radius=radius,
+            thickness=thickness,
+            material=material,
+            is_stop=(i == 3),
+        )
+    optic.set_aperture("EPD", 8.0)
+    optic.fields.set_type(field_type)
+    optic.fields.add(y=0)
+    optic.fields.add(y=4 if field_type == "angle" else 20)
+    optic.wavelengths.add(value=0.5876, is_primary=True)
+    optic.updater.set_thickness(object_distance, 0)
+    optic.surfaces[1].geometry.cs.y = decenter
+    return optic
+
+
+def _rms_opd(optic):
+    from optiland.wavefront import Wavefront
+
+    field = (0.0, 0.7)
+    data = Wavefront(optic, fields=[field], wavelengths=[0.5876], num_rays=6)
+    opd = data.get_data(field, 0.5876).opd
+    return be.sqrt(be.mean((opd - be.mean(opd)) ** 2))
+
+
+def _central_difference_check(build, metric, aiming, p0, h):
+    import torch
+
+    def value(p):
+        optic = build(p)
+        if aiming != "paraxial":
+            optic.ray_tracer.set_aiming(aiming, tol=1e-12, max_iter=50)
+        return metric(optic)
+
+    p = torch.tensor(p0, dtype=torch.float64, requires_grad=True)
+    (autograd,) = torch.autograd.grad(value(p), p)
+    with torch.no_grad():
+        fd = (value(p + h) - value(p - h)) / (2 * h)
+    assert_allclose(autograd, fd, rtol=1e-5, atol=1e-9)
+
+
+@pytest.mark.parametrize("aiming", ["paraxial", "iterative", "robust"])
+@pytest.mark.parametrize("field_type", ["angle", "object_height"])
+def test_finite_object_distance_gradient(set_test_backend, aiming, field_type):
+    """The object point and the pupil-center launch must keep the object
+    distance in the graph."""
+    if be.get_backend() != "torch":
+        pytest.skip("Autograd check only applies to the torch backend.")
+
+    def build(p):
+        return _finite_object_lens(object_distance=p, field_type=field_type)
+
+    def mean_y(optic):
+        rays = optic.trace(0.0, 1.0, 0.5876, num_rays=6, distribution="hexapolar")
+        return be.mean(rays.y)
+
+    _central_difference_check(build, mean_y, aiming, 300.0, 0.05)
+    _central_difference_check(build, _rms_opd, aiming, 300.0, 0.05)
+
+
+@pytest.mark.parametrize("aiming", ["paraxial", "iterative", "robust"])
+@pytest.mark.parametrize("field_type", ["angle", "object_height"])
+def test_finite_object_opd_gradient_first_surface_decenter_zero(
+    set_test_backend, aiming, field_type
+):
+    """At a decenter of exactly zero the vertex chord from the object to the
+    first surface must not pass its derivative to the exit pupil, and the
+    paraxial launch must follow the decenter."""
+    if be.get_backend() != "torch":
+        pytest.skip("Autograd check only applies to the torch backend.")
+
+    def build(p):
+        return _finite_object_lens(decenter=p, field_type=field_type)
+
+    _central_difference_check(build, _rms_opd, aiming, 0.0, 1e-3)

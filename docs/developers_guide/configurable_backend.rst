@@ -3,12 +3,7 @@
 Configurable Backend
 ====================
 
-Optiland’s core computations are routed through a unified backend abstraction layer, allowing seamless use of either NumPy or PyTorch. All numerical operations, including array creation, linear algebra, trigonometric functions, and more, are automatically dispatched to the selected backend without changing your code. This design ensures:
-
-- Consistent API across backends
-- Easy GPU acceleration via PyTorch
-- Full compatibility with ML/DL workflows
-- Simplified maintenance and extensibility
+All numerical code in Optiland goes through one module, ``optiland.backend``, which sends each call to either NumPy or PyTorch. The same code therefore runs on both: NumPy is fast on the CPU, and PyTorch adds gradients and the GPU.
 
 Importing and Selecting a Backend
 ----------------------------------
@@ -23,11 +18,9 @@ By default, Optiland uses the NumPy backend. To switch to PyTorch:
 
 .. code:: python
 
-   # for torch with CUDA support, it must be installed manually, e.g.:
-   #   pip install torch torchvision torchaudio --extra-index-url https://download.pytorch.org/whl/cu118
    be.set_backend("torch")
 
-To explicitly revert to NumPy at any time:
+PyTorch must be installed first, with CUDA support if you want to use a GPU (see :ref:`installation`). To go back to NumPy:
 
 .. code:: python
 
@@ -38,7 +31,7 @@ It is generally recommended to restart the Python kernel after switching backend
 NumPy Backend
 -------------
 
-The NumPy backend provides pure-CPU execution and leverages Numba JIT compilation for hotspots. Common functions (e.g., `sum`, `cos`, `sin`, `dot`, etc.) are automatically proxied from NumPy into `optiland.backend`:
+The NumPy backend runs on the CPU and compiles hotspots with Numba. Common functions (e.g., `sum`, `cos`, `sin`, `dot`, etc.) are automatically proxied from NumPy into `optiland.backend`:
 
 .. code:: python
 
@@ -49,10 +42,53 @@ The NumPy backend provides pure-CPU execution and leverages Numba JIT compilatio
 
 Because of automatic patching, you do not need to re‑implement any basic routines in the `NumpyBackend` class.
 
+Threads of the compiled trace
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In its domain, the NumPy backend traces real rays with a compiled kernel
+(see :ref:`performance_internals`). The kernel uses one thread by default.
+To trace large bundles on several threads:
+
+.. code:: python
+
+   be.set_trace_threads(8)    # or -1 for the number of logical CPUs
+   be.get_trace_threads()     # 8
+
+The results are the same, bit for bit, as with one thread. The limits:
+
+- Only bundles of 8192 rays or more use several threads. For a smaller
+  bundle, the threads cost about as much time as they save.
+- The setting has no effect outside the compiled trace: the generic trace,
+  the traces in parts, the ray generation and the PyTorch backend use one
+  thread.
+- For a medium that absorbs (k > 0), the step that applies the absorption
+  to the intensity uses at most 4 threads.
+- ``-1`` sets the number of logical CPUs: ``os.process_cpu_count()`` on
+  Python 3.13 and later, and ``os.cpu_count()`` before. ``os.cpu_count()``
+  counts all CPUs of the system, also those that the CPU affinity mask of
+  the process excludes. The number is fixed when ``set_trace_threads`` is
+  called.
+- The threads are a private pool of Python threads. The setting does not
+  change, and does not depend on, ``numba.set_num_threads``,
+  ``NUMBA_NUM_THREADS``, ``torch.set_num_threads`` or BLAS variables such as
+  ``OMP_NUM_THREADS``.
+- If the program already traces in parallel processes, for example an
+  optimizer with several workers, keep one thread in each process.
+- ``set_trace_threads`` changes global state and is not thread-safe, like
+  ``set_backend``. Call it before other threads start to trace.
+
 PyTorch Backend
 ---------------
 
-The PyTorch backend routes operations through `torch.*` and adds configurable device, precision, and gradient settings:
+The PyTorch backend routes operations through `torch.*` and adds configurable device, precision, and gradient settings.
+
+The backend loads on first use: the first ``be.set_backend("torch")`` or
+``be.list_available_backends()`` imports PyTorch, which takes a few seconds. If
+that import fails, the backend counts as missing. ``be.ndarray`` is
+``numpy.ndarray`` until PyTorch is loaded, and then the pair of
+``numpy.ndarray`` and ``torch.Tensor``.
+
+Its settings are:
 
 - **Device management**  
   Select CPU or CUDA:
@@ -75,6 +111,14 @@ The PyTorch backend routes operations through `torch.*` and adds configurable de
 
      be.grad_mode.enable()    # all ops will track gradients
      be.grad_mode.disable()   # disable gradient tracking
+
+- **Copying with** ``copy.deepcopy``
+  PyTorch refuses to deep-copy a tensor that is not a graph leaf, so ``Optic``,
+  ``SurfaceGroup`` and ``Surface`` copy such tensors (for example the
+  semi-apertures set by a paraxial update, or a radius set to ``1 / c``) as
+  detached clones. The copy has the same values but no autograd history, so
+  gradients do not flow from it back to the variables of the original. The
+  original keeps its graph, and leaf tensors keep ``requires_grad``.
 
 Example usage:
 
@@ -156,7 +200,7 @@ Troubleshooting
 Potential Future Backends
 -------------------------
 
-- Support for both **JAX** and/or **CuPy** backends are under consideration. If you have experience with these libraries and would like to contribute, please reach out!
+- **JAX** and **CuPy** backends are under consideration. If you have experience with these libraries and would like to contribute, please reach out!
 
 .. note::
    For new contributions or questions about the backend layer, please open an issue or pull request on our GitHub repository. We welcome feedback and improvements!
@@ -166,7 +210,7 @@ How to Extend This
 
 **Scenario:** Add a backend-agnostic utility function to Optiland.
 
-**Step 1:** Write the function using only ``import optiland.backend as be`` — never import
+**Step 1:** Write the function using only ``import optiland.backend as be``; never import
 ``numpy`` or ``torch`` directly inside Optiland modules.
 **Step 2:** If the function needs a backend-specific API (e.g., ``torch.autograd.grad``), add
 abstract and concrete implementations to ``AbstractBackend``, ``NumpyBackend``, and

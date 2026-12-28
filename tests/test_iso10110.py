@@ -966,6 +966,164 @@ class TestElementDrawingSmoke:
         assert pdf.exists()
 
 
+class TestAnnotationLabelLayout:
+    def test_aperture_labels_clear_optical_axis(self):
+        """Aperture diameter labels must clear both axes and axis label."""
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        from optiland.iso10110 import DrawingSpec, ElementDrawing
+        from optiland.samples.objectives import DoubleGauss
+
+        lens = DoubleGauss()
+        spec = DrawingSpec(lens)
+        fig = ElementDrawing(
+            spec.elements[3], spec, element_index=3, orientation="landscape"
+        )._mpl_figure()
+        try:
+            ax = fig.axes[0]
+            fig.canvas.draw()
+            renderer = fig.canvas.get_renderer()
+            axis_label = next(t for t in ax.texts if t.get_text() == "opt./rot. axis")
+            axis_y = next(
+                line.get_ydata()[0]
+                for line in ax.lines
+                if len(line.get_xdata()) == 2
+                and line.get_ydata()[0] == line.get_ydata()[1]
+                and line.get_linewidth() < 1
+            )
+            labels = [
+                t
+                for t in ax.texts
+                if t.get_text().startswith("Øₑ")
+                and abs(t.get_position()[1] - axis_y) < 5
+            ]
+            for label in labels:
+                bbox = label.get_window_extent(renderer)
+                y_px = ax.transData.transform((0, axis_y))[1]
+                assert not bbox.y0 <= y_px <= bbox.y1
+                assert not bbox.overlaps(axis_label.get_window_extent(renderer))
+            assert len(labels) == 2
+        finally:
+            plt.close(fig)
+
+    def test_cemented_component_labels_clear_edge_thickness(self):
+        """Matplotlib component labels must not overlap edge thickness."""
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        from optiland.iso10110 import DrawingSpec, ElementDrawing
+
+        spec = DrawingSpec(_make_cemented_doublet())
+        fig = ElementDrawing(spec.elements[0], spec, element_index=0)._mpl_figure()
+        try:
+            fig.canvas.draw()
+            renderer = fig.canvas.get_renderer()
+            texts = {t.get_text(): t for t in fig.axes[0].texts}
+            edge = texts[
+                next(s for s in texts if s.startswith("(") and s.endswith(")"))
+            ]
+            edge_bbox = edge.get_window_extent(renderer)
+            component_labels = [
+                t for t in texts.values() if t.get_text().startswith("t")
+            ]
+            assert len(component_labels) == 2
+            assert all(
+                not edge_bbox.overlaps(label.get_window_extent(renderer))
+                for label in component_labels
+            )
+            assert (
+                not component_labels[0]
+                .get_window_extent(renderer)
+                .overlaps(component_labels[1].get_window_extent(renderer))
+            )
+        finally:
+            plt.close(fig)
+
+    def test_dxf_cemented_component_labels_clear_each_other_and_edge(self):
+        """DXF component labels must clear one another and edge thickness."""
+        pytest.importorskip("ezdxf")
+        from ezdxf import bbox
+
+        from optiland.iso10110 import DrawingSpec, ElementDrawing
+
+        spec = DrawingSpec(_make_cemented_doublet())
+        doc = ElementDrawing(spec.elements[0], spec, element_index=0).generate()
+        texts = {
+            entity.dxf.text: entity
+            for entity in doc.modelspace().query("TEXT")
+            if entity.dxf.text.startswith("t") or entity.dxf.text.startswith("(")
+        }
+        component_labels = [texts[text] for text in texts if text.startswith("t")]
+        edge_label = next(texts[text] for text in texts if text.startswith("("))
+        assert len(component_labels) == 2
+
+        def extents(entity):
+            bounds = bbox.extents([entity], fast=True)
+            return bounds.extmin.x, bounds.extmin.y, bounds.extmax.x, bounds.extmax.y
+
+        def overlaps(a, b):
+            ax0, ay0, ax1, ay1 = a
+            bx0, by0, bx1, by1 = b
+            return ax0 < bx1 and bx0 < ax1 and ay0 < by1 and by0 < ay1
+
+        bounds = [extents(entity) for entity in component_labels]
+        assert not overlaps(*bounds)
+        assert all(not overlaps(extents(edge_label), bound) for bound in bounds)
+
+    def test_dxf_aperture_labels_clear_optical_axis(self):
+        """DXF aperture labels must not sit on or overlap the optical axis."""
+        pytest.importorskip("ezdxf")
+        from ezdxf import bbox
+
+        from optiland.iso10110 import DrawingSpec, ElementDrawing
+        from optiland.samples.objectives import DoubleGauss
+
+        lens = DoubleGauss()
+        spec = DrawingSpec(lens)
+        doc = ElementDrawing(
+            spec.elements[3], spec, element_index=3, orientation="landscape"
+        ).generate()
+        msp = doc.modelspace()
+        optical_axis = max(
+            (line for line in msp.query("LINE[layer=='AXIS']")),
+            key=lambda line: abs(line.dxf.end.x - line.dxf.start.x),
+        )
+        axis_y = optical_axis.dxf.start.y
+        text_entities = list(msp.query("TEXT"))
+        aperture_labels = [
+            text
+            for text in text_entities
+            if text.dxf.text.startswith("Øₑ") and abs(text.dxf.insert.y - axis_y) < 5
+        ]
+        axis_label = next(
+            text for text in text_entities if text.dxf.text == "opt./rot. axis"
+        )
+
+        def extents(entity):
+            bounds = bbox.extents([entity], fast=True)
+            return bounds.extmin.x, bounds.extmin.y, bounds.extmax.x, bounds.extmax.y
+
+        def overlaps(a, b):
+            ax0, ay0, ax1, ay1 = a
+            bx0, by0, bx1, by1 = b
+            return ax0 < bx1 and bx0 < ax1 and ay0 < by1 and by0 < ay1
+
+        assert len(aperture_labels) == 2
+        axis_bounds = extents(axis_label)
+        axis_x0, axis_x1 = optical_axis.dxf.start.x, optical_axis.dxf.end.x
+        for label in aperture_labels:
+            x0, y0, x1, y1 = extents(label)
+            assert not y0 <= axis_y <= y1
+            assert not overlaps((x0, y0, x1, y1), axis_bounds)
+            assert 0 < y0 < y1 < 210
+            assert axis_x0 < x0 < x1 < axis_x1
+
+
 class TestTripletSmoke:
     @pytest.fixture
     def triplet_spec(self):
@@ -1111,6 +1269,281 @@ class TestTitleBlock:
         plt.close(fig)
         combined = " ".join(texts)
         assert "632.8" in combined
+
+
+def _fast_biconvex():
+    """Biconvex singlet whose surface sag exceeds the aperture-bracket length."""
+    from optiland.optic import Optic
+
+    lens = Optic()
+    lens.add_surface(index=0, thickness=float("inf"))
+    lens.add_surface(index=1, thickness=3.0, radius=10.0, material="N-BK7",
+                     is_stop=True)
+    lens.add_surface(index=2, thickness=40.0, radius=-10.0)
+    lens.add_surface(index=3)
+    lens.set_aperture(aperture_type="EPD", value=4.0)
+    lens.set_field_type(field_type="angle")
+    lens.add_field(y=0)
+    lens.add_wavelength(value=0.5876)
+    lens.update_paraxial()
+    return lens
+
+
+# ---------------------------------------------------------------------------
+# Label placement — cement and Øe labels must clear the lens outline
+# ---------------------------------------------------------------------------
+
+class TestLabelPlacement:
+    """Cement surface labels and Øe labels are drawn outside the lens."""
+
+    @staticmethod
+    def _mpl_renderer(spec):
+        from optiland.iso10110._mpl_renderer import _MatplotlibRenderer
+        from optiland.iso10110.drawing import _paper_wh
+
+        pw, ph = _paper_wh("A4", "portrait")
+        renderer = _MatplotlibRenderer(
+            spec.elements[0], spec, 0, 1, pw, ph, 0.0, None
+        )
+        return renderer, renderer.render()
+
+    @staticmethod
+    def _dxf_renderer(spec):
+        ezdxf = pytest.importorskip("ezdxf")
+        from optiland.iso10110._dxf_renderer import _DxfRenderer
+
+        doc = ezdxf.new("R2010", units=4)
+        renderer = _DxfRenderer(
+            spec.elements[0], spec, 0, 1, 210.0, 297.0, 0.0, None
+        )
+        renderer.render(doc)
+        return renderer, doc
+
+    def test_cement_label_below_lower_edge(self):
+        """The cement label hangs below the lower lens edge, not on the axis."""
+        import matplotlib.pyplot as plt
+
+        from optiland.iso10110 import DrawingSpec
+        from optiland.iso10110._geometry import _surf_z
+
+        spec = DrawingSpec(_make_cemented_doublet())
+        renderer, fig = self._mpl_renderer(spec)
+        geo = renderer._geo
+        rim_x, rim_y = geo.rim_at(1, -1.0, geo.sa_max)
+        axis_y = geo.pt(_surf_z(spec.elements[0].surfaces[1]), 0)[1]
+
+        labels = [t for ax in fig.axes for t in ax.texts if t.get_text() == "S2"]
+        plt.close(fig)
+        assert len(labels) == 1
+        x, y = (float(v) for v in labels[0].get_position())
+        assert x == pytest.approx(float(rim_x), abs=0.01)
+        assert y == pytest.approx(float(rim_y) - 1.0, abs=0.01)
+        assert y < float(axis_y), "cement label is still drawn inside the lens"
+
+    def test_cement_label_below_lower_edge_dxf(self):
+        """The DXF cement label is placed below the lower lens edge too."""
+        from optiland.iso10110 import DrawingSpec
+
+        spec = DrawingSpec(_make_cemented_doublet())
+        renderer, doc = self._dxf_renderer(spec)
+        geo = renderer._geo
+        rim_x, rim_y = geo.rim_at(1, -1.0, geo.sa_max)
+
+        labels = [e for e in doc.modelspace().query("TEXT") if e.dxf.text == "S2"]
+        assert len(labels) == 1
+        x, y = labels[0].dxf.insert[0], labels[0].dxf.insert[1]
+        assert x == pytest.approx(float(rim_x), abs=0.01)
+        assert y == pytest.approx(float(rim_y) - 1.0, abs=0.01)
+
+    def test_oe_labels_start_beyond_the_vertex(self):
+        """Øe labels start outside the vertex on a strongly convex surface."""
+        import matplotlib.pyplot as plt
+
+        from optiland.iso10110 import DrawingSpec
+        from optiland.iso10110._geometry import _surf_z
+
+        spec = DrawingSpec(_fast_biconvex())
+        renderer, fig = self._mpl_renderer(spec)
+        geo = renderer._geo
+        surfs = spec.elements[0].surfaces
+        front_vertex = float(geo.pt(_surf_z(surfs[0]), 0)[0])
+        rear_vertex = float(geo.pt(_surf_z(surfs[-1]), 0)[0])
+
+        labels = [
+            (t.get_text(), float(t.get_position()[0]), t.get_ha())
+            for ax in fig.axes
+            for t in ax.texts
+            if t.get_text().startswith("Øₑ") and t.get_position()[1] > 150
+        ]
+        plt.close(fig)
+        front = [x for _, x, ha in labels if ha == "right"]
+        rear = [x for _, x, ha in labels if ha == "left"]
+        assert len(front) == 1 and len(rear) == 1
+        # front label ends left of the front vertex, rear label starts right
+        assert front[0] <= front_vertex - 1.0 + 1e-6
+        assert rear[0] >= rear_vertex + 1.0 - 1e-6
+
+    def test_oe_labels_start_beyond_the_vertex_dxf(self):
+        """The DXF Øe labels clear the vertex on both outer surfaces."""
+        from optiland.iso10110 import DrawingSpec
+        from optiland.iso10110._geometry import _surf_z
+
+        spec = DrawingSpec(_fast_biconvex())
+        renderer, doc = self._dxf_renderer(spec)
+        geo = renderer._geo
+        surfs = spec.elements[0].surfaces
+        front_vertex = float(geo.pt(_surf_z(surfs[0]), 0)[0])
+        rear_vertex = float(geo.pt(_surf_z(surfs[-1]), 0)[0])
+
+        labels = [
+            e
+            for e in doc.modelspace().query("TEXT")
+            if e.dxf.text.startswith("Øₑ") and e.dxf.insert[1] > 150
+        ]
+        # halign 2 = right (front surface), 0 = left (rear surface)
+        front = [e.dxf.insert[0] for e in labels if e.dxf.halign == 2]
+        rear = [e.dxf.insert[0] for e in labels if e.dxf.halign == 0]
+        assert len(front) == 1 and len(rear) == 1
+        assert front[0] <= front_vertex - 1.0 + 1e-6
+        assert rear[0] >= rear_vertex + 1.0 - 1e-6
+
+
+# ---------------------------------------------------------------------------
+# ElementSpec.general_tolerances — caller-supplied general-tolerance note
+# ---------------------------------------------------------------------------
+
+class TestGeneralToleranceNote:
+    """The title-block general-tolerance note: default, omitted, custom."""
+
+    @staticmethod
+    def _mpl_texts(spec):
+        """Render *spec* with Matplotlib and return every text on the sheet."""
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        from optiland.iso10110 import ISO10110Report
+
+        report = ISO10110Report(spec)
+        report.generate()
+        fig = report.drawings[0]._mpl_figure()
+        texts = [t.get_text() for ax in fig.axes for t in ax.texts]
+        plt.close(fig)
+        return texts
+
+    @staticmethod
+    def _dxf_texts(spec, tmp_path):
+        """Render *spec* to DXF and return its TEXT entities."""
+        pytest.importorskip("ezdxf")
+        import ezdxf
+
+        from optiland.iso10110 import ISO10110Report
+
+        ISO10110Report(spec).save_dxf(tmp_path)
+        doc = ezdxf.readfile(str(list(tmp_path.glob("*.dxf"))[0]))
+        return list(doc.modelspace().query("TEXT"))
+
+    def test_default_note_unchanged(self, tmp_path):
+        """With the field unset, today's built-in two-line note is drawn."""
+        from optiland.iso10110 import DrawingSpec
+
+        spec = DrawingSpec(_make_singlet())
+        notes = [
+            t for t in self._mpl_texts(spec) if t.startswith("GENERAL TOL")
+        ]
+        assert len(notes) == 1
+        header, values = notes[0].split("\n")
+        assert header == "GENERAL TOL. PER ISO 10110-11"
+        assert values.startswith("Ø±") and "CT±" in values
+
+        lines = [
+            e.dxf.text
+            for e in self._dxf_texts(spec, tmp_path)
+            if e.dxf.text.startswith("GENERAL TOL") or e.dxf.text.startswith("Ø±")
+        ]
+        assert lines == [header, values]
+
+    def test_empty_string_omits_note(self, tmp_path):
+        """An empty string draws no general-tolerance note at all."""
+        from optiland.iso10110 import DrawingSpec
+
+        spec = DrawingSpec(_make_singlet())
+        spec.set_element(0, general_tolerances="")
+        assert not [t for t in self._mpl_texts(spec) if t.startswith("GENERAL TOL")]
+        dxf_texts = [e.dxf.text for e in self._dxf_texts(spec, tmp_path)]
+        assert not [t for t in dxf_texts if t.startswith("GENERAL TOL")]
+
+    def test_custom_single_line_note(self, tmp_path):
+        """Custom text replaces the note verbatim on both output paths."""
+        from optiland.iso10110 import DrawingSpec
+
+        spec = DrawingSpec(_make_singlet())
+        spec.set_element(0, general_tolerances="GENERAL TOL. PER ISO 2768-mK")
+        texts = self._mpl_texts(spec)
+        assert texts.count("GENERAL TOL. PER ISO 2768-mK") == 1
+        assert not [t for t in texts if t.startswith("GENERAL TOL. PER ISO 10110")]
+
+        entities = self._dxf_texts(spec, tmp_path)
+        assert [e.dxf.text for e in entities].count(
+            "GENERAL TOL. PER ISO 2768-mK"
+        ) == 1
+
+    def test_custom_multi_line_note(self, tmp_path):
+        """A three-line note is one text block in Matplotlib, three in DXF."""
+        from optiland.iso10110 import DrawingSpec
+
+        note = "GENERAL TOL. PER ISO 2768-mK\nTOL. TABLE 2\nsee dwg 7"
+        spec = DrawingSpec(_make_singlet())
+        spec.set_element(0, general_tolerances=note)
+        assert note in self._mpl_texts(spec)
+
+        entities = [
+            e
+            for e in self._dxf_texts(spec, tmp_path)
+            if e.dxf.text in note.split("\n")
+        ]
+        assert [e.dxf.text for e in entities] == note.split("\n")
+        ys = [e.dxf.insert[1] for e in entities]
+        assert ys[0] - ys[1] == pytest.approx(2.4, abs=0.01)
+        assert ys[1] - ys[2] == pytest.approx(2.4, abs=0.01)
+
+    def test_set_title_accepts_general_tolerances(self):
+        """set_title() takes the field and keeps the quality specs."""
+        from optiland.iso10110 import DrawingSpec
+
+        spec = DrawingSpec(_make_singlet())
+        spec.set_element(0, nh_class="NH40")
+        spec.set_title(0, general_tolerances="")
+        es = spec.get_element_spec(0)
+        assert es.general_tolerances == ""
+        assert es.nh_class == "NH40"
+
+    def test_yaml_roundtrip(self):
+        """The field survives save_yaml/load_yaml, empty string included."""
+        from optiland.iso10110 import DrawingSpec
+
+        lens = _make_singlet()
+        spec = DrawingSpec(lens)
+        spec.set_element(0, general_tolerances="")
+        spec.set_title(1, general_tolerances="GENERAL TOL. PER ISO 2768-mK")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            yaml_path = Path(tmp) / "general_tol.yaml"
+            spec.save_yaml(yaml_path)
+            spec2 = DrawingSpec.load_yaml(yaml_path, lens)
+
+        assert spec2.get_element_spec(0).general_tolerances == ""
+        assert (
+            spec2.get_element_spec(1).general_tolerances
+            == "GENERAL TOL. PER ISO 2768-mK"
+        )
+
+    def test_non_string_raises(self):
+        """A non-string value fails validation at construction."""
+        from optiland.iso10110 import ElementSpec
+
+        with pytest.raises(ValueError, match="general_tolerances"):
+            ElementSpec(general_tolerances=3)
 
 
 # ---------------------------------------------------------------------------

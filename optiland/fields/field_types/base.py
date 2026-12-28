@@ -10,6 +10,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, ClassVar
 
+import optiland.backend as be
 from optiland._suggest import options_hint
 
 if TYPE_CHECKING:
@@ -49,33 +50,73 @@ class BaseFieldDefinition(ABC):
         )
 
     def _reject_non_z_entry(self, optic: Optic) -> None:
-        """Reject use when the beam does not enter along global +z.
+        """Reject object heights for a beam that does not enter along global +z.
 
-        Object-height coordinates are global (x, y) heights on the object
-        surface, and the object sits on the entry leg. They coincide with
-        the entry-frame transverse coordinates exactly when the entry
-        direction is global +z, so folds downstream of a +z entry leave
-        their meaning intact and stay supported. Entry along any other
-        direction is rejected: the heights would then be z-bound in a frame
-        the beam does not follow.
+        Object-height coordinates are (x, y) heights in the local frame of the
+        object surface, and the object sits on the entry leg. Folds downstream
+        of a +z entry leave their meaning intact and stay supported.
+
+        Entry along any other direction is supported only for a telecentric
+        object space. There the launch direction does not depend on the field
+        point, so any point of the object surface is a valid launch point. The
+        exception is an object plane that contains the entry direction: some
+        heights would then move the ray along itself.
 
         Raises:
             UnsupportedParaxialGeometryError: If the beam enters the system
-                off the global +z axis.
+                off the global +z axis and the object space is not telecentric,
+                or the entry direction lies in the object plane.
         """
-        from optiland.paraxial_path import UnsupportedParaxialGeometryError
+        from optiland.paraxial_path import (
+            UnsupportedParaxialGeometryError,
+            angular_tolerance,
+        )
 
         path = optic.surfaces.build_paraxial_path()
         if path.entry_is_positive_z:
             return
+        edge_on = abs(path.axis_alignments[0]) <= angular_tolerance()
+        if optic.obj_space_telecentric and not edge_on:
+            return
         raise UnsupportedParaxialGeometryError(
             f"The field type {type(self).__name__!r} is not supported for "
-            "systems entered off the global +z axis: its heights are global "
+            "systems entered off the global +z axis: its heights are "
             "(x, y) coordinates on the object surface, which match the "
             "entry frame only for +z entry. Systems folded downstream of a "
-            '+z entry remain supported. Use the "angle" field type, or real '
-            "ray tracing with explicit launch geometry."
+            "+z entry remain supported, and so do telecentric object spaces "
+            "whose entry direction does not lie in the object plane. Use the "
+            '"angle" field type, or real ray tracing with explicit launch '
+            "geometry."
         )
+
+    @staticmethod
+    def _paraxial_start_at_infinity(
+        optic: Optic, u: ScalarOrArray, y1: ScalarOrArray, EPL: ScalarOrArray
+    ) -> tuple[BEArray, BEArray]:
+        """Start of a paraxial ray of slope u from an object at infinity.
+
+        The ray passes through height y1 in the entrance pupil. It starts on a
+        plane 10 lens units in front of both the first surface and the
+        entrance pupil, as ``Paraxial.marginal_ray`` starts 10 in front of the
+        first surface. The plane never lies on the entrance pupil, so the
+        slope (y1 - y0) / (z_EP - z0) that the paraxial tracer forms is u, also
+        when the entrance pupil is at the first surface (EPL = 0).
+
+        Args:
+            optic: The optical system.
+            u: Slope of the ray in object space.
+            y1: Height of the ray in the entrance pupil.
+            EPL: Entrance pupil location, relative to the first surface.
+
+        Returns:
+            The y and z coordinates of the start of the ray.
+        """
+        # distance from the start plane to the entrance pupil, at least 10
+        d = be.where(EPL > 0, EPL, 0.0) + 10.0
+        z_ep = optic.surfaces.positions[1] + EPL
+        y0 = y1 - u * d
+        z0 = be.ones_like(y1) * (z_ep - d)
+        return y0, z0
 
     @classmethod
     def register(cls, name: str):

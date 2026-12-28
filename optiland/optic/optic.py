@@ -25,6 +25,7 @@ import warnings
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any, Literal
 
+import optiland.backend as be
 from optiland import _instrument
 from optiland._deprecation import deprecated
 from optiland.aberrations import Aberrations
@@ -37,9 +38,11 @@ from optiland.optic.optic_updater import OpticUpdater
 from optiland.paraxial import Paraxial
 from optiland.pickup import PickupManager
 from optiland.rays import PolarizationState
+from optiland.rays.ray_aiming._check import warn_if_paraxial_aiming_fails
 from optiland.raytrace.real_ray_tracer import RealRayTracer
 from optiland.solves import SolveManager
 from optiland.surfaces import ObjectSurface, SurfaceGroup
+from optiland.surfaces._detached_copy import seed_detached_copies
 from optiland.wavelength import WavelengthGroup
 
 if TYPE_CHECKING:
@@ -126,7 +129,7 @@ class Optic:
         """Initialize the attributes of the optical system."""
         self.aperture: BaseSystemAperture | None = None
 
-        self.surfaces: SurfaceGroup = SurfaceGroup()
+        self.surfaces = SurfaceGroup()
         self.fields: FieldGroup = FieldGroup()
         self.wavelengths: WavelengthGroup = WavelengthGroup()
 
@@ -141,6 +144,17 @@ class Optic:
         self.solves: SolveManager = SolveManager(self)
         self.updater: OpticUpdater = OpticUpdater(self)
         self.sequences: dict[str, SequencedOptic] = {}
+
+    @property
+    def surfaces(self) -> SurfaceGroup:
+        """The surfaces of the optical system."""
+        return self._surfaces
+
+    @surfaces.setter
+    def surfaces(self, group: SurfaceGroup) -> None:
+        """Set the surfaces. Pickups and solves follow their later edits."""
+        self._surfaces = group
+        group.optic = self
 
     @property
     def obj_space_telecentric(self) -> bool:
@@ -173,6 +187,31 @@ class Optic:
             stacklevel=2,
         )
         self.surfaces = value
+
+    def __deepcopy__(self, memo: dict) -> Optic:
+        """Copy the optic, giving tensors with autograd history detached clones.
+
+        On the PyTorch backend, ``copy.deepcopy`` refuses a tensor that is not a
+        graph leaf. Such tensors (for example semi-apertures set by a paraxial
+        update, or a radius computed from another tensor) are therefore copied
+        as detached clones: the copy holds the same values but no autograd
+        history, so gradients do not flow from the copy back to the variables
+        of the original. The original keeps its graph, and leaf tensors keep
+        ``requires_grad``. ``Surface`` and ``SurfaceGroup`` copy the same way.
+
+        Args:
+            memo (dict): The memo dictionary of the ongoing ``deepcopy``.
+
+        Returns:
+            Optic: An independent copy of the optic.
+        """
+        if be.get_backend() == "torch":
+            seed_detached_copies(self.__dict__, memo)
+        result = self.__class__.__new__(self.__class__)
+        memo[id(self)] = result
+        result.__dict__.update(deepcopy(self.__dict__, memo))
+        result.surfaces.optic = result  # the copy of a group has none
+        return result
 
     def __add__(self, other: Optic) -> Optic:
         """Add two Optic objects together.
@@ -391,6 +430,9 @@ class Optic:
 
         """
         self.aperture = make_system_aperture(aperture_type, value)
+        for surface in self.surfaces:
+            if surface.semi_aperture_is_derived:
+                surface.semi_aperture = None
 
     @deprecated("optic.fields.set_type()")
     def set_field_type(self, field_type: FieldType):
@@ -694,6 +736,7 @@ class Optic:
         """
         from optiland.visualization import OpticViewer
 
+        warn_if_paraxial_aiming_fails(self)
         viewer = OpticViewer(self)
         fig, ax, _ = viewer.view(
             fields,

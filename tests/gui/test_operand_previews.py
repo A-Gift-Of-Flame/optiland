@@ -26,6 +26,10 @@ from optiland_gui.services.operand_preview_worker import prepare_operand_values
 from optiland_gui.services.operand_previews import OperandPreviews
 from tests.gui.test_calculation_jobs import wait_for
 
+# A hang guard, not a speed check: a cold worker imports optiland and torch,
+# which alone can take 20 s on a busy machine.
+WORKER_TIMEOUT = 60
+
 
 def parameters(operands):
     return {
@@ -210,7 +214,7 @@ def preview_service(qapp, minimal_optic):
         calculation_jobs=jobs,
         get_optic=lambda: minimal_optic,
         get_optimization_operands=lambda: definitions,
-        _optimization_service=SimpleNamespace(OPERAND_METADATA={}),
+        optimization_service=SimpleNamespace(OPERAND_METADATA={}),
     )
     service = OperandPreviews(connector)
     yield state, jobs, service, definitions
@@ -226,7 +230,7 @@ def test_hidden_refresh_never_submits_until_visible(preview_service, qapp):
     state.change()
     assert not service.busy and jobs._serial == 0
     service.set_visible(True)
-    wait_for(qapp, lambda: service.rows[0]["state"] == "current", timeout=25)
+    wait_for(qapp, lambda: service.rows[0]["state"] == "current", timeout=WORKER_TIMEOUT)
     assert service.rows[0]["value"] == 50.0
     service.set_visible(False)
     state.change()
@@ -301,7 +305,7 @@ def test_document_change_and_backend_currency_are_checked_again(
 def test_metadata_edit_does_not_stale_completed_values(preview_service, qapp):
     state, jobs, service, definitions = preview_service
     service.refresh(explicit=True)
-    wait_for(qapp, lambda: service.rows[0]["state"] == "current", timeout=25)
+    wait_for(qapp, lambda: service.rows[0]["state"] == "current", timeout=WORKER_TIMEOUT)
     state.record("metadata")
     assert service.rows[0]["state"] == "current"
     assert not service.busy
@@ -358,7 +362,7 @@ def test_real_slow_operand_cancel_recovery_and_heartbeat(
         calculation_jobs=jobs,
         get_optic=lambda: minimal_optic,
         get_optimization_operands=lambda: definitions,
-        _optimization_service=SimpleNamespace(OPERAND_METADATA={}),
+        optimization_service=SimpleNamespace(OPERAND_METADATA={}),
     )
     service = OperandPreviews(connector)
     heartbeat = QTimer()
@@ -369,7 +373,7 @@ def test_real_slow_operand_cancel_recovery_and_heartbeat(
     service.rowsChanged.connect(lambda _: threads.append(QThread.currentThread()))
     try:
         service.refresh(explicit=True)
-        wait_for(qapp, lambda: jobs.active_request is not None, timeout=25)
+        wait_for(qapp, lambda: jobs.active_request is not None, timeout=WORKER_TIMEOUT)
         started = time.monotonic()
         wait_for(qapp, lambda: time.monotonic() - started > 0.15)
         service.stop()
@@ -378,7 +382,7 @@ def test_real_slow_operand_cancel_recovery_and_heartbeat(
         assert not service.busy
         definitions[:] = [{"type": "total_track"}]
         service.refresh(explicit=True)
-        wait_for(qapp, lambda: service.rows[0]["state"] == "current", timeout=25)
+        wait_for(qapp, lambda: service.rows[0]["state"] == "current", timeout=WORKER_TIMEOUT)
         assert service.rows[0]["value"] == 50.0
         assert len(times) > 10
         gaps = [
@@ -649,7 +653,7 @@ def test_large_operand_table_installs_in_batches_and_keeps_selection(
     monkeypatch.setattr(connector.calculation_jobs, "_dispatch", lambda: None)
     panel = OptimizationPanel(connector)
     try:
-        panel._operand_install_timer.stop()
+        panel.tblOperands._install_timer.stop()
         preview = panel._operand_previews
         preview._install(
             [
@@ -660,15 +664,15 @@ def test_large_operand_table_installs_in_batches_and_keeps_selection(
         panel.tblOperands.selectRow(200)
         target = panel.tblOperands.item(200, 3)
         panel.tblOperands.takeItem(10, 2)
-        panel._operand_rows_pending.add(1000)
-        panel._install_operand_rows()
+        panel.tblOperands._pending_rows.add(1000)
+        panel.tblOperands.install_rows()
         assert panel.tblOperands.item(0, 2).text() == "0.000000"
         assert panel.tblOperands.item(10, 2).text() == "10.000000"
         assert panel.tblOperands.item(259, 2).text() == "—"
-        assert panel._operand_install_timer.isActive()
-        while panel._operand_rows_pending:
-            panel._operand_install_timer.stop()
-            panel._install_operand_rows()
+        assert panel.tblOperands._install_timer.isActive()
+        while panel.tblOperands._pending_rows:
+            panel.tblOperands._install_timer.stop()
+            panel.tblOperands.install_rows()
         assert panel.tblOperands.item(259, 2).text() == "259.000000"
         assert panel.tblOperands.currentRow() == 200
         assert panel.tblOperands.item(200, 3) is target
@@ -676,18 +680,18 @@ def test_large_operand_table_installs_in_batches_and_keeps_selection(
         preview.rows[0].update(state="pending")
         preview.rows[1].update(state="error", error="calculation failed")
         preview.rows[2].update(value=None, state="pending")
-        panel._queue_operand_rows([0, 1, 2])
-        panel._operand_install_timer.stop()
-        panel._install_operand_rows()
+        panel.tblOperands.queue_rows([0, 1, 2])
+        panel.tblOperands._install_timer.stop()
+        panel.tblOperands.install_rows()
         assert panel.tblOperands.item(0, 2).text() == "0.000000 (updating)"
         assert panel.tblOperands.item(1, 2).text() == "1.000000 (stale; error)"
         assert panel.tblOperands.item(1, 2).toolTip() == "calculation failed"
         assert panel.tblOperands.item(2, 2).text() == "Pending…"
 
         connector._optimization_service._operands.pop()
-        panel._queue_operand_rows([259])
-        panel._operand_install_timer.stop()
-        panel._install_operand_rows()
+        panel.tblOperands.queue_rows([259])
+        panel.tblOperands._install_timer.stop()
+        panel.tblOperands.install_rows()
         assert panel.tblOperands.rowCount() == 259
         panel._refresh_operands_current_values()
         assert preview._explicit

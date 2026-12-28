@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import pathlib
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from itertools import zip_longest
 from typing import TYPE_CHECKING
 
+from optiland.prescription._output import print_document, save_document, timestamp
 from optiland.prescription.document import (
     Document,
     KeyValueBlock,
@@ -157,16 +156,7 @@ class PrescriptionDiff:
         sections: list[BaseSection] | None = None,
         labels: tuple[str, str] = ("A", "B"),
     ) -> None:
-        from optiland.multiconfig import MultiConfiguration
-
-        if isinstance(optic_a, MultiConfiguration) or isinstance(
-            optic_b, MultiConfiguration
-        ):
-            raise NotImplementedError(
-                "PrescriptionDiff does not support MultiConfiguration objects. "
-                "Pass single Optic instances.  Access individual configs via "
-                "multi_config.configs[i] and compare them pairwise."
-            )
+        # Prescription rejects MultiConfiguration inputs.
         self._prescription_a = Prescription(optic_a, sections)
         self._prescription_b = Prescription(optic_b, sections)
         self._labels = labels
@@ -230,15 +220,13 @@ class PrescriptionDiff:
             sections.append(Section(title=title, blocks=[table]))
         return Document(
             title=f"Prescription Diff — {label_a} vs {label_b}",
-            generated_at=datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
+            generated_at=timestamp(),
             sections=sections,
         )
 
     def view(self) -> None:
         """Print the diff to the console using ConsoleRenderer."""
-        from optiland.prescription.renderers.console import ConsoleRenderer
-
-        ConsoleRenderer().print(self.build())
+        print_document(self.build())
 
     def save(
         self,
@@ -254,16 +242,4 @@ class PrescriptionDiff:
             renderer: Explicit renderer instance.  Overrides extension
                 inference.
         """
-        path = pathlib.Path(path)
-        if renderer is None:
-            if path.suffix.lower() == ".pdf":
-                from optiland.prescription.renderers.pdf import PDFRenderer
-
-                renderer = PDFRenderer()
-            else:
-                from optiland.prescription.renderers.plain_text import (
-                    PlainTextRenderer,
-                )
-
-                renderer = PlainTextRenderer()
-        renderer.write(self.build(), path)
+        save_document(self.build(), path, renderer)

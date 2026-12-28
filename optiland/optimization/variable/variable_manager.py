@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 from .variable import Variable
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from ..scaling.base import Scaler
 
 
@@ -60,10 +62,23 @@ class VariableManager:
         """Clear all variables from the merit function"""
         self.variables = []
 
-    def __iter__(self):
-        """Return the iterator object itself"""
+    def release_graphs(self):
+        """Drop the autograd graphs that the last updates left in the optics.
+
+        Call this before the variables get the values of a new optimizer
+        step. See ``VariableBehavior.release_graph``.
+        """
+        for variable in self.variables:
+            variable.release_graph()
+
+    def __iter__(self) -> Iterator[Variable]:
+        """Return an independent iterator over the variables.
+
+        Each call gives a new iterator, so loops over the same manager can be
+        nested. The call also rewinds the cursor of ``next(manager)``.
+        """
         self._index = 0
-        return self
+        return iter(self.variables)
 
     def __next__(self):
         """Return the next variable in the list"""

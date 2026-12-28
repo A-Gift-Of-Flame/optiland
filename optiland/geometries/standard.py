@@ -15,13 +15,19 @@ Kramer Harrison, 2024
 
 from __future__ import annotations
 
+import math
+
 import optiland.backend as be
+from optiland._host_values import host
 from optiland.coordinate_system import CoordinateSystem
 from optiland.geometries.base import BaseGeometry
 
 
 def _is_radius_infinite(radius):
     """Checks if the given radius represents an infinite radius (a plane)."""
+    value = host(radius)
+    if value is not None:  # the host copy in a CUDA trace
+        return math.isinf(value)
     is_inf_tensor = be.isinf(radius)
     if hasattr(is_inf_tensor, "ndim") and is_inf_tensor.ndim > 0:
         return bool(be.all(is_inf_tensor))
@@ -167,6 +173,12 @@ class StandardGeometry(BaseGeometry):
 
         """
         r2 = x**2 + y**2
+        if _is_radius_infinite(self.radius):
+            # A flat surface has no sag. Any expression that divides by the
+            # radius or multiplies by it would put inf into the autograd graph,
+            # and its backward pass would give NaN (inf * 0). The zero keeps the
+            # type and the shape that the expression gives, and r2 in the graph.
+            return be.zeros_like(self.radius) * r2
         return r2 / (
             self.radius * (1 + be.sqrt(1 - (1 + self.k) * r2 / self.radius**2))
         )
@@ -192,8 +204,13 @@ class StandardGeometry(BaseGeometry):
         return _conic_intersection_distance(rays, self.radius, self.k, aperture)
 
     def _normal_components(self, x, y):
-        """Compute the normalized surface normal at local (x, y) points on
-        the surface.
+        """Compute the normalized surface normal of the sag sheet at local
+        (x, y) points.
+
+        This is the normal of the half of the surface next to the vertex, where
+        z is the sag. It is for callers that add slopes of a sag, which only
+        exists there (``SagErrorGeometry``). ``surface_normal`` uses the z of
+        the rays, and is right on the whole surface.
 
         Args:
             x (be.ndarray): Local x-coordinate(s) on the surface.
@@ -203,11 +220,17 @@ class StandardGeometry(BaseGeometry):
             tuple[be.ndarray, be.ndarray, be.ndarray]: The x, y, and z
             components of the surface normal vectors.
         """
-        r2 = x**2 + y**2
+        if _is_radius_infinite(self.radius):
+            # A flat surface has zero slopes (see ``sag``).
+            zero = be.zeros_like(self.radius)
+            dfdx = zero * x
+            dfdy = zero * y
+        else:
+            r2 = x**2 + y**2
 
-        denom = self.radius * be.sqrt(1 - (1 + self.k) * r2 / self.radius**2)
-        dfdx = x / denom
-        dfdy = y / denom
+            denom = self.radius * be.sqrt(1 - (1 + self.k) * r2 / self.radius**2)
+            dfdx = x / denom
+            dfdy = y / denom
         dfdz = -1
 
         mag = be.sqrt(dfdx**2 + dfdy**2 + dfdz**2)
@@ -217,16 +240,27 @@ class StandardGeometry(BaseGeometry):
     def surface_normal(self, rays):
         """Calculate the surface normal of the geometry at the given points.
 
+        The normal is that of ``_normal_components``, except for its sign in z:
+        past the widest point of a sphere or an ellipsoid, where
+        ``(1 + k) z / R > 1``, the sag sheet has ended and the normal of the
+        surface there has a positive z component. Before it the result is
+        identical to ``_normal_components``. A point exactly on the equator
+        (``(1 + k) z / R = 1``) is undefined, as in ``_normal_components``. A
+        NaN z keeps the sign of the sag sheet. It needs z on the surface.
+
         Args:
-            rays (RealRays): The rays, positioned at the surface, for which to
-                calculate the surface normals.
+            rays (RealRays): The rays, positioned at the surface, in the local
+                coordinates of the geometry, for which to calculate the surface
+                normals.
 
         Returns:
             tuple[be.ndarray, be.ndarray, be.ndarray]: The x, y, and z
             components of the surface normal vectors.
 
         """
-        return self._normal_components(rays.x, rays.y)
+        nx, ny, nz = self._normal_components(rays.x, rays.y)
+        past_equator = (1 + self.k) * rays.z / self.radius > 1
+        return nx, ny, be.where(past_equator, -nz, nz)
 
     def to_dict(self):
         """Convert the geometry to a dictionary.

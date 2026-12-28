@@ -590,6 +590,34 @@ class TestTelescopeTripletGridDistortion:
         plt.close(fig)
 
 
+def _singlet_with_optional_fold(fold: bool) -> Optic:
+    """One lens imaging onto a plane, with and without a 45 degree fold mirror."""
+    optic = Optic()
+    optic.surfaces.add(index=0, thickness=np.inf)
+    optic.surfaces.add(index=1, x=0, y=0, z=0, is_stop=True)
+    optic.surfaces.add(index=2, z=10, radius=60, material="N-BK7")
+    optic.surfaces.add(index=3, z=14, radius=-60)
+    if fold:
+        optic.surfaces.add(index=4, z=30, ry=np.pi / 4, material="mirror")
+        optic.surfaces.add(index=5, z=30, x=-41.5, ry=-np.pi / 2)
+    else:
+        optic.surfaces.add(index=4, z=71.5)
+    optic.set_aperture(aperture_type="EPD", value=5)
+    optic.fields.set_type(field_type="angle")
+    optic.fields.add(y=0)
+    optic.fields.add(y=5)
+    optic.wavelengths.add(value=0.587, is_primary=True)
+    return optic
+
+
+class TestFieldCurvatureAfterAFold:
+    def test_a_fold_mirror_does_not_change_the_field_curvature(self, set_test_backend):
+        plain = analysis.FieldCurvature(_singlet_with_optional_fold(False))
+        folded = analysis.FieldCurvature(_singlet_with_optional_fold(True))
+        for plain_curve, folded_curve in zip(plain.data[0], folded.data[0]):
+            assert_allclose(folded_curve, plain_curve, atol=1e-6)
+
+
 class TestTelescopeTripletFieldCurvature:
     def test_field_curvature_init(self, set_test_backend, telescope_objective):
         field_curvature = analysis.FieldCurvature(telescope_objective)
@@ -684,43 +712,30 @@ class TestTelescopeTripletFieldCurvature:
         assert_allclose(f.data[2][0][5], 0.06694956529269887, atol=1e-9)
 
 
+def _assert_views(analysis_result):
+    """Render at the default and a larger size; both return a figure and axes."""
+    for kwargs in ({}, {"figsize": (12.4, 10)}):
+        fig, ax = analysis_result.view(**kwargs)
+        assert isinstance(fig, Figure)
+        assert isinstance(ax, Axes)
+        plt.close(fig)
+
+
 class TestSpotVsField:
-    def test_rms_spot_size_vs_field_initialization(
-        self, set_test_backend, telescope_objective
-    ):
+    def test_defaults_data_and_view(self, set_test_backend, telescope_objective):
+        # One analysis serves every check: computing it dominates the cost.
         spot_vs_field = analysis.RmsSpotSizeVsField(telescope_objective)
         assert spot_vs_field.num_fields == 64
         assert be.array_equal(spot_vs_field._field[:, 1], be.linspace(0, 1, 64))
-
-    def test_rms_spot_radius(self, set_test_backend, telescope_objective):
-        spot_vs_field = analysis.RmsSpotSizeVsField(telescope_objective)
-        spot_size = spot_vs_field._spot_size
-        assert spot_size.shape == (
+        assert spot_vs_field._spot_size.shape == (
             64,
             len(telescope_objective.wavelengths.get_wavelengths()),
         )
-
-    def test_view_spot_vs_field(self, set_test_backend, telescope_objective):
-        spot_vs_field = analysis.RmsSpotSizeVsField(telescope_objective)
-        fig, ax = spot_vs_field.view()
-        assert fig is not None
-        assert ax is not None
-        assert isinstance(fig, Figure)
-        assert isinstance(ax, Axes)
-        plt.close(fig)
-
-    def test_view_spot_vs_field_larger_fig(self, set_test_backend, telescope_objective):
-        spot_vs_field = analysis.RmsSpotSizeVsField(telescope_objective)
-        fig, ax = spot_vs_field.view(figsize=(12.4, 10))
-        assert fig is not None
-        assert ax is not None
-        assert isinstance(fig, Figure)
-        assert isinstance(ax, Axes)
-        plt.close(fig)
+        _assert_views(spot_vs_field)
 
 
 class TestWavefrontErrorVsField:
-    def test_rms_wave_init(self, set_test_backend, telescope_objective):
+    def test_defaults_data_and_view(self, set_test_backend, telescope_objective):
         wavefront_error_vs_field = analysis.RmsWavefrontErrorVsField(
             telescope_objective,
         )
@@ -729,38 +744,11 @@ class TestWavefrontErrorVsField:
             wavefront_error_vs_field._field[:, 1],
             be.linspace(0, 1, 32),
         )
-
-    def test_rms_wave(self, set_test_backend, telescope_objective):
-        wavefront_error_vs_field = analysis.RmsWavefrontErrorVsField(
-            telescope_objective,
-        )
-        wavefront_error = wavefront_error_vs_field._wavefront_error
-        assert wavefront_error.shape == (
+        assert wavefront_error_vs_field._wavefront_error.shape == (
             32,
             len(telescope_objective.wavelengths.get_wavelengths()),
         )
-
-    def test_view_wave(self, set_test_backend, telescope_objective):
-        wavefront_error_vs_field = analysis.RmsWavefrontErrorVsField(
-            telescope_objective,
-        )
-        fig, ax = wavefront_error_vs_field.view()
-        assert fig is not None
-        assert ax is not None
-        assert isinstance(fig, Figure)
-        assert isinstance(ax, Axes)
-        plt.close(fig)
-
-    def test_view_wave_larger_fig(self, set_test_backend, telescope_objective):
-        wavefront_error_vs_field = analysis.RmsWavefrontErrorVsField(
-            telescope_objective,
-        )
-        fig, ax = wavefront_error_vs_field.view(figsize=(12.4, 10))
-        assert fig is not None
-        assert ax is not None
-        assert isinstance(fig, Figure)
-        assert isinstance(ax, Axes)
-        plt.close(fig)
+        _assert_views(wavefront_error_vs_field)
 
 
 class TestPupilAberration:

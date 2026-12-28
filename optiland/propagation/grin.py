@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol
 
 import optiland.backend as be
+from optiland.geometries.base import _aperture_aware_distance
 from optiland.propagation.base import BasePropagationModel
 
 if TYPE_CHECKING:
@@ -23,6 +24,10 @@ if TYPE_CHECKING:
 
 _Vector = tuple["BEArray", "BEArray", "BEArray"]
 _State = tuple["BEArray", "BEArray", "BEArray", "BEArray", "BEArray", "BEArray"]
+
+# Newton iterations for the length of the last step. The straight-line guess is
+# off by O(h²) and each iteration squares the error, so three reach round-off.
+_LANDING_ITERATIONS = 3
 
 
 class SupportsIndexGradient(Protocol):
@@ -39,9 +44,9 @@ class GRINPropagation(BasePropagationModel):
 
     The medium is the ``material_post`` of the surface where it starts, and its
     coordinates are that surface's local frame. Rays are integrated in steps of
-    about ``step_size`` along the path until they cross the next surface, then
-    a straight chord lands them on it. This model accumulates the optical path
-    itself and evaluates the index at each ray hit for refraction.
+    about ``step_size`` along the path until they cross the next surface, and
+    a shortened last step lands them on it. This model accumulates the optical
+    path itself and evaluates the index at each ray hit for refraction.
 
     Rays that do not reach the next surface within ``max_steps`` steps, or that
     leave the region where the index is valid, are vignetted.
@@ -147,12 +152,9 @@ class GRINPropagation(BasePropagationModel):
         self, rays: RealRays, surface: Surface, record: bool
     ) -> list[_Vector] | None:
         """Integrates rays onto ``surface``; optionally returns sampled points."""
-        from optiland.surfaces.standard_surface import _aperture_aware_distance
-
         entrance = _entrance(surface)
         medium = _medium(entrance)
         to_surface = _frame_map(entrance, surface)
-        rotation = to_surface[0]
         to_medium = _frame_map(surface, entrance)
 
         x, y, z = _transform(to_medium, rays.x, rays.y, rays.z)
@@ -190,17 +192,7 @@ class GRINPropagation(BasePropagationModel):
                 samples.append(_masked(advance, _transform(to_surface, *state[:3])))
         lost = lost | active
 
-        x, y, z, Tx, Ty, Tz = state
-        n_end = be.sqrt(Tx**2 + Ty**2 + Tz**2)
-        rays.x, rays.y, rays.z = _transform(to_surface, x, y, z)
-        rays.L, rays.M, rays.N = _rotate(rotation, Tx / n_end, Ty / n_end, Tz / n_end)
-        rays.is_normalized = True
-
-        chord = _aperture_aware_distance(surface, rays)
-        rays.x = rays.x + chord * rays.L
-        rays.y = rays.y + chord * rays.M
-        rays.z = rays.z + chord * rays.N
-        rays.opd = rays.opd + opl + chord * n_end
+        rays.opd = rays.opd + opl + _land(rays, surface, state, step, ~lost)
         rays.clip(lost)
 
         if record:
@@ -257,10 +249,91 @@ def _rk4_step(
     return new_state, h / 6 * (q1 + 2 * q2 + 2 * q3 + q4)
 
 
+def _place(
+    rays: RealRays, state: _State, to_surface: tuple[BEArray, BEArray]
+) -> BEArray:
+    """Moves ``rays`` to ``state``, in the surface frame; returns the index there."""
+    x, y, z, Tx, Ty, Tz = state
+    n = be.sqrt(Tx**2 + Ty**2 + Tz**2)
+    rays.x, rays.y, rays.z = _transform(to_surface, x, y, z)
+    rays.L, rays.M, rays.N = _rotate(to_surface[0], Tx / n, Ty / n, Tz / n)
+    rays.is_normalized = True
+    return n
+
+
+def _land(
+    rays: RealRays, surface: Surface, state: _State, step: BEArray, crossed: BEArray
+) -> BEArray:
+    """Moves ``rays`` from their last state before ``surface`` onto it.
+
+    Newton's method finds the shortened RK4 step that ends on the surface. The
+    chord to the surface selects the intersection, so the root and aperture
+    preferences of the geometry apply. Rays whose chord does not end within the
+    crossing step follow the chord instead.
+
+    Args:
+        rays: The rays. Position and direction are overwritten, in the local
+            frame of ``surface``.
+        surface: The surface at the end of the medium.
+        state: The last state before the surface, in the medium frame.
+        step: The full step in ``τ``.
+        crossed: Whether the ray crosses the surface in the next step.
+
+    Returns:
+        The optical path from ``state`` to the surface.
+    """
+    entrance = _entrance(surface)
+    medium = _medium(entrance)
+    to_surface = _frame_map(entrance, surface)
+
+    n = _place(rays, state, to_surface)
+    chord = _aperture_aware_distance(surface, rays)
+    # The factor 2 leaves room for the bend of the path within the step.
+    lands = crossed & (chord >= 0) & (chord <= 2 * step * n)
+    zero = be.zeros_like(chord)
+    h = be.where(lands, chord, zero) / n
+    for _ in range(_LANDING_ITERATIONS):
+        _place(rays, _rk4_step(medium, state, h, rays.w)[0], to_surface)
+        h = be.where(lands, h - _surface_gap(rays, surface, lands) / n, h)
+
+    landed, opl = _rk4_step(medium, state, h, rays.w)
+    state = tuple(
+        be.where(lands, new, old) for new, old in zip(landed, state, strict=True)
+    )
+    n = _place(rays, state, to_surface)
+    chord = be.where(lands, zero, chord)
+    rays.x = rays.x + chord * rays.L
+    rays.y = rays.y + chord * rays.M
+    rays.z = rays.z + chord * rays.N
+    return be.where(lands, opl, chord * n)
+
+
+def _surface_gap(rays: RealRays, surface: Surface, near: BEArray) -> BEArray:
+    """Returns the signed distance past ``surface`` along rays that are close to it.
+
+    The surface is replaced by its tangent plane at the ray's ``x`` and ``y``.
+    Unlike ``geometry.distance``, this is defined on both sides of the surface
+    and cannot select another intersection. It is zero for grazing rays.
+
+    Args:
+        rays: The rays, in the local frame of ``surface``. ``x`` and ``y`` are
+            set to zero for rays not in ``near``.
+        surface: The surface.
+        near: The rays to evaluate.
+    """
+    # Sag and normal can be undefined at the other rays. Evaluate those at the
+    # vertex: a masked NaN would still reach the Torch gradients.
+    zero = be.zeros_like(rays.x)
+    rays.x, rays.y = (be.where(near, c, zero) for c in (rays.x, rays.y))
+    nx, ny, nz = surface.geometry.surface_normal(rays)
+    cosine = rays.L * nx + rays.M * ny + rays.N * nz
+    grazing = be.abs(cosine) < 1e-12
+    height = (rays.z - surface.geometry.sag(rays.x, rays.y)) * nz
+    return be.where(grazing, zero, height / be.where(grazing, zero + 1, cosine))
+
+
 def _entrance(surface: Surface) -> Surface:
     """Returns the surface where the medium before ``surface`` starts."""
-    from optiland.interactions.phase_interaction_model import PhaseInteractionModel
-
     previous = surface.previous_surface
     if getattr(previous, "geometry", None) is None:
         raise NotImplementedError(
@@ -268,7 +341,7 @@ def _entrance(surface: Surface) -> Surface:
             "forward sequence."
         )
     for face in (previous, surface):
-        if isinstance(face.interaction_model, PhaseInteractionModel):
+        if getattr(face.interaction_model, "interaction_type", None) == "phase":
             raise NotImplementedError(
                 "Phase surfaces bounding a GRIN medium are not supported."
             )

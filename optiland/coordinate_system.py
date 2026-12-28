@@ -17,7 +17,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation as R
 
 import optiland.backend as be
-from optiland.rays import RealRays
+from optiland._host_values import host
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -33,9 +33,17 @@ def _needs_rotation(angle: BEArray) -> bool:
     tracked by autograd: a tracked angle must enter the graph even at zero so
     that its gradient is defined. Scalars avoid the ``any()`` call, which
     costs an order of magnitude more than ``bool()`` on a 0-d array.
+
+    In a CUDA trace, a one-element angle is read from the host copy of the
+    host-value scope (:mod:`optiland._host_values`), so the check does not
+    wait for the device. The requires_grad check runs first, so a tracked
+    angle is applied without a host read.
     """
     if getattr(angle, "requires_grad", False):
         return True
+    value = host(angle)
+    if value is not None:
+        return bool(value)
     return bool(angle.any()) if angle.ndim else bool(angle)
 
 
@@ -257,23 +265,26 @@ class CoordinateSystem:
         Returns:
             The rotation matrix of the coordinate system.
         """
-        rx, ry, rz = self.rx, self.ry, self.rz
+        # The angles can come from another backend or precision than the current
+        # one, so they are converted first.
+        angles = be.cast(be.array((self.rx, self.ry, self.rz))).reshape(3)
+        (cx, cy, cz), (sx, sy, sz) = be.cos(angles), be.sin(angles)
 
-        Rx = be.array(
-            [[1, 0, 0], [0, be.cos(rx), -be.sin(rx)], [0, be.sin(rx), be.cos(rx)]]
+        # The entries of Rz @ Ry @ Rx. A flat sequence keeps the angles in the
+        # autograd graph; a nested list would be converted with float().
+        cz_sy, sz_sy = cz * sy, sz * sy
+        entries = (
+            cz * cy,
+            cz_sy * sx - sz * cx,
+            cz_sy * cx + sz * sx,
+            sz * cy,
+            sz_sy * sx + cz * cx,
+            sz_sy * cx - cz * sx,
+            -sy,
+            cy * sx,
+            cy * cx,
         )
-
-        Ry = be.array(
-            [[be.cos(ry), 0, be.sin(ry)], [0, 1, 0], [-be.sin(ry), 0, be.cos(ry)]]
-        )
-
-        Rz = be.array(
-            [[be.cos(rz), -be.sin(rz), 0], [be.sin(rz), be.cos(rz), 0], [0, 0, 1]]
-        )
-
-        R = Rz @ Ry @ Rx
-
-        return R
+        return be.array(entries).reshape(3, 3)
 
     def get_effective_transform(self) -> tuple[BEArray, BEArray]:
         """Get the effective translation and rotation matrix of the CS
@@ -281,7 +292,9 @@ class CoordinateSystem:
         Returns:
             A tuple containing the effective translation and rotation matrix
         """
-        translation = be.array([self.x.item(), self.y.item(), self.z.item()])
+        translation = be.stack(
+            [be.reshape(be.array(c), ()) for c in (self.x, self.y, self.z)]
+        )
         if self.reference_cs is None:
             # No reference coordinate system, return the local transform
             return translation, self.get_rotation_matrix()
@@ -354,3 +367,41 @@ class CoordinateSystem:
             data.get("rz", 0),
             reference_cs,
         )
+
+
+def transform(x, y, z, surface, is_global=True):
+    """Transforms the coordinates (x, y, z) based on the surface geometry.
+
+    Args:
+        x (numpy.ndarray): The x-coordinates of the points.
+        y (numpy.ndarray): The y-coordinates of the points.
+        z (numpy.ndarray): The z-coordinates of the points.
+        surface (Surface): The surface object that contains the geometry for
+            transformation.
+        is_global (bool, optional): If True, localize the points to the
+            surface geometry. If False, globalize the points. Defaults to True.
+
+    Returns:
+        tuple: Transformed x, y, and z coordinates as numpy arrays.
+
+    """
+    if be.isscalar(x):
+        x = be.array([x])
+    if be.isscalar(y):
+        y = be.array([y])
+    if be.isscalar(z):
+        z = be.array([z])
+
+    t = be.zeros(x.shape[0])
+    points = RealRays(x, y, z, t, t, t, t, t)
+    if is_global:
+        surface.geometry.localize(points)
+    else:
+        surface.geometry.globalize(points)
+
+    return points.x, points.y, points.z
+
+
+# Last, because the import of the rays reaches the geometries, which import
+# CoordinateSystem from this module.
+from optiland.rays import RealRays  # noqa: E402

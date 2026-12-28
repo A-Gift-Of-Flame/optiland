@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from optiland.iso10110._base_renderer import _BaseRenderer
-from optiland.iso10110._geometry import _BOT_H, _LAMBDA_R, _Geo, _tol_plain
-from optiland.iso10110.style import DrawingStyle
+from optiland.iso10110._geometry import _LAMBDA_R, _tol_plain
 
 # DXF layers
 L_BORDER = "BORDER"
@@ -68,36 +67,7 @@ class _DxfRenderer(_BaseRenderer):
             factors and border margin. Defaults to ``DrawingStyle()``.
     """
 
-    def __init__(
-        self,
-        element,
-        spec,
-        element_index: int,
-        total_sheets: int,
-        pw: float,
-        ph: float,
-        rotational_axis_y: float = 0.0,
-        style: DrawingStyle | None = None,
-    ) -> None:
-        self.element = element
-        self.spec = spec
-        self.element_index = element_index
-        self.total_sheets = total_sheets
-        self.pw = pw
-        self.ph = ph
-        self.rotational_axis_y = rotational_axis_y
-        self.style = style if style is not None else DrawingStyle()
-        self._geo = _Geo(
-            element,
-            spec,
-            pw,
-            ph,
-            bottom_h=_BOT_H,
-            cal_x=12.0,
-            cal_y=18.0,
-            border_margin=self.style.border_margin,
-        )
-        self._msp = None
+    _msp = None
 
     def render(self, doc) -> None:
         """Populate *doc* (an ezdxf Drawing) with the element drawing."""
@@ -236,11 +206,18 @@ class _DxfRenderer(_BaseRenderer):
 
         if role == "title_general_tol":
             # DXF TEXT has no multi-line support: split on the shared "\n"
-            # into two single-line entities, offset ±1.2mm around the same
-            # anchor the matplotlib renderer centers its one multi-line
-            # text block on.
-            line1, line2 = s.split("\n")
-            for line, dy, line_va in ((line1, 1.2, "bottom"), (line2, -1.2, "top")):
+            # into one single-line entity per line, stacked 2.4 mm apart
+            # around the same anchor the matplotlib renderer centers its one
+            # multi-line text block on.
+            lines = s.split("\n")
+            for i, line in enumerate(lines):
+                dy = ((len(lines) - 1) / 2 - i) * 2.4
+                if dy > 0:
+                    line_va = "bottom"
+                elif dy < 0:
+                    line_va = "top"
+                else:
+                    line_va = "center"
                 p = (pos[0], pos[1] + dy)
                 self._msp.add_text(
                     line,

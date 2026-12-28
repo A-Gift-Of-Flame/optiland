@@ -1,9 +1,8 @@
 Optimization Framework
 ======================
 
-Optimization in Optiland allows users to improve the performance of optical systems by adjusting design parameters to minimize
-(or maximize) a merit function. The framework supports a wide range of optimizers and a flexible system for defining operands and
-variables. The framework integrates tightly with the `Optic` class.
+Optimization adjusts the parameters of an `Optic` to minimize a merit function. This page explains how the pieces work together.
+To use the optimizers, see the :doc:`/optimization_guide`.
 
 The Optiland optimization framework includes the following components:
 
@@ -13,19 +12,13 @@ The Optiland optimization framework includes the following components:
 - **Optimization Problem Class**: Encapsulates the problem definition, linking operands and variables.
 - **Optimizers**: Algorithms for solving optimization problems, such as gradient-based methods or evolutionary strategies.
 
-.. figure:: ../_static/cooke_triplet_lens_optimization_evolution.gif
-  :width: 60%
+.. figure:: ../_static/cooke_triplet_optimization.gif
+  :width: 100%
   :align: center
 
-.. figure:: ../_static/cooke_triplet_merit_function_evolution.gif
-  :width: 60%
-  :align: center
-
-.. raw:: html
-
-   <div style="margin-top: 5em;"></div>
-
-
+  A Cooke triplet optimized from three flat plates with ``minimize(problem, "dls")``.
+  The animation was written by the ``LayoutRecorder`` observer
+  (``optiland.optimization.observers``).
 
 Components Explained
 --------------------
@@ -86,13 +79,6 @@ Components Explained
 .. note::
    The optimization framework is written in a modular way, allowing users to easily extend the framework with custom optimizers, operands, and variables.
 
-.. raw:: html
-
-   <div style="margin-top: 5em;"></div>
-
-
-
-
 Typical Optimization Process
 ----------------------------
 
@@ -148,6 +134,18 @@ Typical Optimization Process
    print(result)   # standard output from scipy.optimize.minimize
    lens.draw()     # Plot the lens in 2D
 
+.. figure:: ../_static/cooke_triplet_starting_point.png
+  :width: 80%
+  :align: center
+
+  A Cooke triplet before optimization.
+
+.. figure:: ../_static/cooke_triplet_optimized.png
+  :width: 80%
+  :align: center
+
+  The same triplet after optimization.
+
 
 Native Optimizer Architecture
 -----------------------------
@@ -159,9 +157,10 @@ For usage, see the :doc:`../optimization_guide`.
 - **Evaluators** (``evaluators/``): turn a variable vector into residuals and a
   Jacobian. ``FiniteDiffEvaluator`` writes ``x`` into the variables, opens one
   *evaluation epoch* (``optiland._epoch``, inside which per-design work such as
-  material indices, paraxial data and ray aiming is memoized) and reads
-  ``problem.residual_vector()``. Jacobian columns resume real-ray traces from
-  snapshots of the baseline evaluation (``optiland.raytrace.partial_trace``).
+  material indices, paraxial data, third-order (Seidel) terms and ray aiming
+  is memoized) and reads ``problem.residual_vector()``. Jacobian columns
+  resume real-ray traces from snapshots of the baseline evaluation
+  (``optiland.raytrace.partial_trace``).
   Caches live only inside an epoch; outside one, behavior is unchanged.
 - **Residual blocks** (``block/``): a ``ResidualBlock`` returns many weighted
   residual rows in one vectorized call and declares the rays it needs
@@ -204,22 +203,6 @@ Operands that are not currently batchable are evaluated through the standard dir
 
 For PyTorch workflows, this design keeps gradients valid because values are extracted by tensor indexing from traced data (without detaching). For NumPy workflows, behavior remains numerically equivalent to the standard per-operand evaluation path.
 
-
-.. figure:: ../_static/cooke_triplet_starting_point.png
-  :width: 80%
-  :align: center
-
-.. figure:: ../_static/cooke_triplet_optimized.png
-  :width: 80%
-  :align: center
-
-.. raw:: html
-
-   <div style="margin-top: 5em;"></div>
-
-
-
-
 Understanding Operands
 ----------------------
 
@@ -227,24 +210,6 @@ Operands represent individual components of the merit function. To find the inpu
 
 - Refer to the operand registry in the Operand module, or the API documentation.
 - Use operand-specific documentation for parameter details. For example, the RMS spot size requires a field as an input, while the focal length does not. All operands require a target value, weight, and an `Optic` instance. Note that the ``weight`` of an operand dictates its contribution relative to other operands in the merit function. For operands evaluated across the pupil or across a spectrum (e.g., standard RMS Spot Size), the merit function also automatically accounts for the intrinsic ``weight`` assigned to the ``Field`` and ``Wavelength`` objects defined in the ``Optic``.
-
-.. raw:: html
-
-   <div style="margin-top: 5em;"></div>
-
-
-
-Extending Optimization
-----------------------
-
-Custom operands, variables and optimization algorithms can be added by subclassing the appropriate base classes. For example:
-
-- Subclass VariableBehavior to create a new variable type, then register it within the Variable class.
-- Define a new operand function and register it within the Operand module.
-- Subclass OptimizerGeneric to create a new optimization algorithm.
-
-.. tip::
-   See the :ref:`Learning Guide <example_gallery>` for demonstrations of custom optimization algorithms and user-defined operands.
 
 How to Extend This
 ------------------
@@ -259,20 +224,16 @@ How to Extend This
 
 To add a new **variable type**: subclass ``VariableBehavior`` in
 ``optiland/optimization/variable/base.py`` and register the new type in the ``Variable`` class
-(``optiland/optimization/variable/variable.py``).
+(``optiland/optimization/variable/variable.py``). If the variable changes only the surface it
+names, set ``_moves_later_surfaces`` in the class body, so that finite-difference Jacobians can
+skip the surfaces before it (see ``VariableBehavior.surface_change``). Without it, each column
+traces the whole system, which is always correct.
 
 To add a new **optimizer**: subclass ``OptimizerGeneric`` in
 ``optiland/optimization/optimizer/scipy/base.py``.
 
 For step-by-step guidance, see :ref:`extension_recipes`.
 For a worked example, see :doc:`../examples/Tutorial_3c_User_Defined_Optimization`.
-
-
-.. raw:: html
-
-   <div style="margin-top: 5em;"></div>
-
-
 
 Categorical Optimization with Glass Expert
 ------------------------------------------
@@ -370,7 +331,5 @@ Developers might interact with or extend the GlassExpert in several ways:
 *   **Customizing Search Strategy**: While GlassExpert uses a specific greedy nearest-neighbor approach combined with K-Means downsampling, alternative strategies for exploring the categorical glass space could be implemented by modifying or subclassing GlassExpert.
 *   **Integrating New Material Properties**: If optimization based on other material properties (beyond n_d and v_d) is desired, the underlying material property functions and distance metrics within GlassExpert would need to be adapted.
 *   **Performance Tuning**: The number of local optimizations can be significant. Developers might explore ways to reduce this, perhaps by more sophisticated candidate selection or by using surrogate models if the optimization landscape is complex.
-
-GlassExpert provides a powerful way to tackle mixed continuous-categorical optimization problems common in lens design, where selecting the right materials is as critical as defining the right shapes and distances. 
 
 Refer to :doc:`../examples/Tutorial_3e_Glass_Expert_Categorical_Optimization` for a practical example.

@@ -165,8 +165,22 @@ def test_structural_changes_retain_each_owner(editor):
     assert not editor.open_prop_source_rows
 
 
-def test_type_tool_and_keyboard_close_share_state(editor, qapp):
-    editor.tableWidget.cellWidget(1, 0).props_button.click()
+def test_enter_and_double_click_on_type_cell_open_the_surface_inspector(editor):
+    requested = []
+    editor.inspectorRequested.connect(requested.append)
+    widget = editor.tableWidget.cellWidget(1, 0)
+    assert not hasattr(widget, "props_button")  # the wrench is gone
+    QTest.keyClick(widget.type_edit, Qt.Key_Return)
+    assert requested == [1]
+    QTest.mouseDClick(widget.type_edit, Qt.LeftButton)
+    assert requested == [1, 1]
+    # The filter consumes the double click; release so no button stays pressed.
+    QTest.mouseRelease(widget.type_edit, Qt.LeftButton)
+    assert not editor.open_prop_source_rows
+
+
+def test_menu_toggle_and_keyboard_close_share_state(editor, qapp):
+    editor.toggle_properties_widget(1)
     editor.toggle_properties_widget(2)
     close = panel(editor, 2).close_button
     assert "surface 2" in close.accessibleName()
@@ -177,7 +191,7 @@ def test_type_tool_and_keyboard_close_share_state(editor, qapp):
     assert editor.open_prop_source_rows == {1}
     assert editor.tableWidget.hasFocus()
     assert editor.map_ui_row_to_surface_index(editor.tableWidget.currentRow()) == 2
-    editor.tableWidget.cellWidget(1, 0).props_button.click()
+    editor.toggle_properties_widget(1)
     assert not editor.open_prop_source_rows
 
 

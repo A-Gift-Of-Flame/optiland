@@ -30,8 +30,8 @@ class TestJonesFresnel:
         # Test transmission calculation
         jones_matrix = jones_fresnel.calculate_matrix(rays, reflect=False, aoi=aoi)
         assert jones_matrix.shape == (1, 3, 3)
-        assert jones_matrix[0, 0, 0] == 0.8
-        assert jones_matrix[0, 1, 1] == 0.8
+        assert_allclose(jones_matrix[0, 0, 0], np.sqrt(0.96))
+        assert_allclose(jones_matrix[0, 1, 1], np.sqrt(0.96))
         assert jones_matrix[0, 2, 2] == 1.0
 
     def test_non_normal_incidence(self, set_test_backend):
@@ -49,16 +49,24 @@ class TestJonesFresnel:
         aoi = be.array([0.2])  # use arbitrary angle of incidence
         jones_matrix = jones_fresnel.calculate_matrix(rays, reflect=True, aoi=aoi)
 
+        # closed-form Fresnel coefficients for N = 1.5 + 0.1i from air at
+        # 0.2 rad, with N cos(theta_t) = sqrt(N^2 - sin^2(0.2)), Im >= 0
         assert jones_matrix.shape == (1, 3, 3)
-        assert_allclose(be.real(jones_matrix[0, 0, 0]), -0.20541108217641596)
-        assert_allclose(be.real(jones_matrix[0, 1, 1]), 0.19457669033430527)
+        assert_allclose(be.real(jones_matrix[0, 0, 0]), -0.2067569650964698)
+        assert_allclose(be.imag(jones_matrix[0, 0, 0]), -0.0324398037867097)
+        assert_allclose(be.real(jones_matrix[0, 1, 1]), 0.19578685717592503)
+        assert_allclose(be.imag(jones_matrix[0, 1, 1]), 0.03145354542521542)
         assert_allclose(be.real(jones_matrix[0, 2, 2]), -1.0)
 
         # Test transmission calculation
         jones_matrix = jones_fresnel.calculate_matrix(rays, reflect=False, aoi=aoi)
         assert jones_matrix.shape == (1, 3, 3)
-        assert_allclose(be.real(jones_matrix[0, 0, 0]), 0.7945889178235841)
-        assert_allclose(be.real(jones_matrix[0, 1, 1]), 0.7963844602228702)
+        # Full-field coefficients scaled by the square root of the s/p
+        # normal Poynting flux ratio, preserving their respective phases.
+        assert_allclose(be.real(jones_matrix[0, 0, 0]), 0.9770377296476958)
+        assert_allclose(be.imag(jones_matrix[0, 0, 0]), -0.039956117920201)
+        assert_allclose(be.real(jones_matrix[0, 1, 1]), 0.9793472681863705)
+        assert_allclose(be.imag(jones_matrix[0, 1, 1]), -0.03946022469843477)
         assert_allclose(be.real(jones_matrix[0, 2, 2]), 1.0)
 
 

@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
 import optiland.backend as be
-from optiland.coordinate_system import CoordinateSystem
+from optiland.coordinate_system import CoordinateSystem, transform
+from optiland.geometries import Plane
 from optiland.rays import RealRays
+from optiland.samples.objectives import CookeTriplet
 
 from .utils import assert_allclose
 
@@ -233,6 +237,60 @@ def test_coordinate_system_zero_rotation_gradient(set_test_backend, axis, method
     assert abs(angle.grad.item() - fd_grad) < 1e-6
 
 
+@pytest.mark.parametrize("axis", ["rx", "ry", "rz"])
+def test_rotation_matrix_tilt_gradient(set_test_backend, axis):
+    # The rotation matrix, which obliquity and the float-by-stop aperture read,
+    # must keep a tracked angle in the graph and match a central difference.
+    if be.get_backend() != "torch":
+        pytest.skip("autodiff vs. finite-difference check is torch-only")
+
+    import torch
+
+    weights = torch.arange(1.0, 10.0, dtype=torch.float64).reshape(3, 3)
+
+    def weighted_sum(angle):
+        angles = {"rx": 0.1, "ry": 0.05, "rz": 0.2, axis: angle}
+        return (CoordinateSystem(**angles).get_rotation_matrix() * weights).sum()
+
+    angle = torch.tensor(0.3, dtype=torch.float64, requires_grad=True)
+    (grad,) = torch.autograd.grad(weighted_sum(angle), angle, allow_unused=True)
+    assert grad is not None
+
+    eps = 1e-6
+    with torch.no_grad():
+        f_plus = weighted_sum(torch.tensor(0.3 + eps, dtype=torch.float64))
+        f_minus = weighted_sum(torch.tensor(0.3 - eps, dtype=torch.float64))
+    fd_grad = ((f_plus - f_minus) / (2 * eps)).item()
+
+    assert fd_grad != 0.0
+    assert abs(grad.item() - fd_grad) < 1e-6
+
+
+def test_rotation_matrix_after_a_backend_or_precision_switch(set_test_backend):
+    # A lens can be built on one backend or precision and used on another.
+    backend = be.get_backend()
+    angles = {"rx": 0.1, "ry": 0.05, "rz": 0.2}
+    expected = be.to_numpy(CoordinateSystem(**angles).get_rotation_matrix())
+
+    be.set_backend("numpy")
+    cs = CoordinateSystem(**angles)
+    lens = CookeTriplet()
+    be.set_backend(backend)
+    lens.update_paraxial()
+    assert_allclose(cs.get_rotation_matrix(), expected, rtol=0.0, atol=1e-15)
+
+    try:
+        for built, used in (("float32", "float64"), ("float64", "float32")):
+            be.set_precision(built)
+            cs = CoordinateSystem(**angles)
+            be.set_precision(used)
+            matrix = cs.get_rotation_matrix()
+            assert matrix.dtype == be.array(1.0).dtype
+            assert_allclose(matrix, expected, rtol=0.0, atol=1e-7)
+    finally:
+        be.set_precision("float64")
+
+
 def test_untilted_mirror_tilt_gradient(set_test_backend):
     # Tilting a mirror by a small angle deflects the reflected ray by twice
     # that angle, so d(M)/d(rx) = 2 at rx = 0. The gradient must be available
@@ -317,3 +375,23 @@ def test_coordinate_system_from_dict(set_test_backend):
     assert cs.ry == 0.0
     assert cs.rz == 0.0
     assert cs.reference_cs is None
+
+
+def test_transform_accepts_scalars(set_test_backend):
+    # A quarter turn about x maps local y to global z and local z to global -y.
+    cs = CoordinateSystem(x=1.0, y=2.0, z=3.0, rx=np.pi / 2)
+    surface = SimpleNamespace(geometry=Plane(cs))
+    # be.isscalar knows Python floats on NumPy, but only 0-d tensors on torch.
+    scalar = be.array if be.get_backend() == "torch" else float
+
+    point = [scalar(v) for v in (0.5, 0.25, 0.0)]
+    x, y, z = transform(*point, surface, is_global=False)
+    assert_allclose(x, [1.5])
+    assert_allclose(y, [2.0])
+    assert_allclose(z, [3.25])
+
+    point = [scalar(v) for v in (1.5, 2.0, 3.25)]
+    x, y, z = transform(*point, surface, is_global=True)
+    assert_allclose(x, [0.5])
+    assert_allclose(y, [0.25])
+    assert_allclose(z, [0.0], atol=1e-6)

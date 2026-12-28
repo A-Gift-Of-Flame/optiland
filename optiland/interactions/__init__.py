@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from . import phase_interaction_model  # noqa: F401 (registers its class)
+from .abbe_lens_interaction_model import AbbeLensInteractionModel
 from .base import BaseInteractionModel
 from .diffractive_model import DiffractiveInteractionModel
 from .refractive_reflective_model import RefractiveReflectiveModel
@@ -10,4 +12,5 @@ __all__ = [
     "RefractiveReflectiveModel",
     "ThinLensInteractionModel",
     "DiffractiveInteractionModel",
+    "AbbeLensInteractionModel",
 ]

@@ -122,12 +122,17 @@ class TestNoFuzzyMatch:
         assert type(glass) is AbbeMaterial
         assert_allclose(_nd(glass), 1.57082, atol=1e-6)
 
-    def test_sf5_is_not_its_lead_free_replacement(self, tmp_path, set_test_backend):
-        # Fuzzy search turned SF5 into N-SF5 (nd 1.67271), a different glass.
-        with pytest.warns(OptilandMaterialWarning, match="SF5 is not in the GCAT"):
-            glass = _glass(_load(tmp_path, "GLAS SF5 0 0 1.67270 32.21 0 0 0 0 0 0"))
-        assert type(glass) is AbbeMaterial
-        assert_allclose(_nd(glass), 1.67270, atol=1e-6)
+    @pytest.mark.parametrize(
+        "name, nd", [("SF5", 1.67270), ("SF10", 1.72825), ("SF11", 1.78472)]
+    )
+    def test_old_glass_is_not_its_lead_free_replacement(
+        self, tmp_path, set_test_backend, name, nd
+    ):
+        # N-SF5, N-SF10 and N-SF11 are different glasses. The files of many stock
+        # lenses give no nd/vd, so the name alone has to find the old glass.
+        glass = _glass(_load(tmp_path, f"GLAS {name} 0 0"))
+        assert _catalog_file(glass) == f"glass/schott/{name}.yml"
+        assert_allclose(_nd(glass), nd, atol=1e-5)
 
     def test_no_gcat_models_every_glass(self, tmp_path, set_test_backend):
         with pytest.warns(OptilandMaterialWarning, match="N-BK7 is not in the GCAT"):
@@ -150,6 +155,26 @@ class TestNoFuzzyMatch:
     def test_missing_glass_without_nd_vd_raises(self, tmp_path, set_test_backend):
         with pytest.raises(ValueError, match="no nd/vd"):
             _load(tmp_path, "GLAS NOSUCHGLASS 0 0")
+
+
+class TestPlaceholderIndex:
+    """OpticStudio writes nd = 1.5, vd = 40 beside any catalog glass name."""
+
+    def test_does_not_pick_the_catalog(self, tmp_path, set_test_backend):
+        # Sumita's K-BK7 (1.51633) is closer to 1.5 / 40 than Schott's (1.51680).
+        glas = "GLAS BK7 0 0 1.5 4.0E+1 0 0 0 0 0 0"
+        glass = _glass(_load(tmp_path, glas, "GCAT SCHOTT SUMITA"))
+        assert "schott" in _catalog_file(glass)
+        assert_allclose(_nd(glass), 1.5168, atol=1e-5)
+
+    def test_does_not_model_a_missing_glass(self, tmp_path, set_test_backend):
+        with pytest.raises(ValueError, match="NOSUCHGLASS"):
+            _load(tmp_path, "GLAS NOSUCHGLASS 0 0 1.5 4.0E+1 0 0 0 0 0 0")
+
+    def test_explicit_model_glass_is_kept(self, tmp_path, set_test_backend):
+        glass = _glass(_load(tmp_path, "GLAS ___BLANK 1 0 1.5 4.0E+1 0 0 0 0 0 0"))
+        assert isinstance(glass, AbbeMaterial)
+        assert_allclose(_nd(glass), 1.5, atol=1e-4)
 
 
 class TestModelGlasses:
@@ -202,6 +227,6 @@ class TestRoundTrip:
 
         out = tmp_path / "round_trip.zmx"
         save_zemax_file(optic, str(out))
-        assert "GCAT SCHOTT" in out.read_text(encoding="utf-8")
+        assert "GCAT SCHOTT" in out.read_text(encoding="utf-16")
         glass = _glass(load_zemax_file(str(out)))
         assert _catalog_file(glass) == "glass/schott/N-BK7.yml"

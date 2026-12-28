@@ -332,13 +332,16 @@ class AbbeMaterial(_AbbeMaterialParameters, BaseMaterial):
 
     """
 
+    # The stored ``abbe`` number is V_d (see ``BaseMaterial._abbe_number``).
+    _abbe_is_vd = True
+
     def __init__(self, n, abbe, model=None):
         super().__init__()
 
         if model is None:
             warnings.warn(
                 "The default model for AbbeMaterial will change from 'polynomial' "
-                "to 'buchdahl' in v0.7.0. The 'buchdahl' model offers improved "
+                "to 'buchdahl' in v0.8.0. The 'buchdahl' model offers improved "
                 "accuracy. To silence this warning, specify `model='polynomial'` "
                 "explicitly if you intended to use the legacy model, or switch to "
                 "`model='buchdahl'`.",
@@ -401,6 +404,9 @@ class AbbeMaterialE(_AbbeMaterialParameters, BaseMaterial):
         model (BuchdahlEModel): The underlying model instance.
 
     """
+
+    # The stored ``abbe`` number is V_e, not V_d (see ``BaseMaterial._abbe_number``).
+    _abbe_is_vd = False
 
     def __init__(self, n, abbe):
         super().__init__()

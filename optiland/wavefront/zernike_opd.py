@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import optiland.backend as be
 from optiland.zernike import ZernikeFit
 
 from .opd import OPD
@@ -24,6 +25,10 @@ class ZernikeOPD(ZernikeFit, OPD):
     This class inherits from both the ZernikeFit and OPD classes. It first
     generates the OPD map(s), then fits Zernike polynomials to the map(s).
 
+    Rays with zero intensity (vignetted, or lost, e.g. by total internal
+    reflection) are left out of the fit; ``num_pts`` is the number of rays used.
+    If no ray is left, a ``ValueError`` is raised.
+
     Args:
         optic (object): The optic object representing the optical system.
         field (tuple): The field used for the calculation.
@@ -38,8 +43,8 @@ class ZernikeOPD(ZernikeFit, OPD):
         strategy (str): The calculation strategy to use. Supported options are
             "chief_ray", "centroid_sphere", and "best_fit_sphere".
             Defaults to "chief_ray".
-        remove_tilt (bool): If True, removes tilt and piston from the OPD data.
-            Defaults to False.
+        remove_tilt (bool): If True, removes tilt from the OPD data. The
+            piston stays. Defaults to False.
         **kwargs: Additional keyword arguments passed to the strategy, including the
             `afocal` boolean flag to indicate if the system is afocal.
 
@@ -76,6 +81,8 @@ class ZernikeOPD(ZernikeFit, OPD):
         z = data.opd
 
         mask = data.intensity > 0
+        if not be.any(mask):
+            raise ValueError("No valid rays with non-zero intensity for Zernike fit.")
         x = x[mask]
         y = y[mask]
         z = z[mask]

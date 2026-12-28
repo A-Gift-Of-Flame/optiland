@@ -14,7 +14,7 @@ Rays are the fundamental elements of the ray tracing process. A ray consists of 
 - **Direction (L, M, N)**: The ray's unit vector indicating its direction.
 - **Wavelength**: The wavelength of the ray in the system.
 - **Intensity**: The ray's relative intensity.
-- **Optical Path Difference (OPD)**: The accumulated path difference of the ray relative to the chief ray.
+- **Optical path (opd)**: The optical path length accumulated so far, in mm. Despite its name, this is not yet a difference: the wavefront code subtracts a reference to get the OPD.
 - **Polarization Matrix (optional)**: A 3x3 matrix representing the transformation of a ray's initial electric field into its final state. This is used by the `PolarizedRays` class.
 
 .. note::
@@ -26,7 +26,7 @@ Optiland supports three types of rays:
 
 - **Real Rays**: Standard rays with full 3D attributes, used for detailed tracing.
 - **Paraxial Rays**: Simplified rays using only height (`y`), angle (`u`), wavelength, and starting position (`z`). These are used for first-order system analysis.
-- **Polarized Rays**: Rays with additional polarization information, allowing simulations involving birefringent materials or coatings.
+- **Polarized Rays**: Rays with additional polarization information, used with coatings, polarizers and retarders.
 
 Ray Generation
 --------------
@@ -58,10 +58,10 @@ Tracing Process
 Ray tracing is performed by sequentially propagating rays across the surfaces in the system:
 
 1. Rays are converted into the local coordinate system of the current surface.
-2. Rays intersections with the surface are identified and the ray propagates to the intersection point.
+2. The intersection of each ray with the surface is found, and the ray propagates to it.
 3. If the surface has a physical aperture, rays may be clipped (intensity set to zero) if they fall outside this aperture.
 4. The rays interact with the surface, modifying their direction, intensity, polarization matrix, and other attributes.
-5. Ray are transformed back to the global coordinate system.
+5. Rays are transformed back to the global coordinate system.
 6. Ray information (intersection points, intensities, etc.) is recorded on the surface for later analysis and visualization.
 7. The process is repeated for each surface in the system.
 
@@ -175,32 +175,62 @@ lossless polarized systems retain their previous results. Tilted anisotropic
 elements, scalar-coated bends and polarized power/field analyses with scalar
 loss or clipping may change for the corrections above.
 
+Jones pupil normalization
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``JonesPupil`` evaluates unit H and V source states through
+``PolarizedRays.get_exit_fields``. Those states use each ray's transverse launch
+basis, not the first two columns of a Cartesian matrix for an oblique ray.
+The resulting fields are projected onto the transverse output basis: V is
+parallel to ``k cross X`` and H to ``V cross k``. For an output direction exactly
+parallel to X, Y replaces X as the reference axis so a folded beam retains a
+complete transverse basis. Launch directions parallel to X remain unsupported
+by the ray source-basis construction. Plotting masks samples outside the unit
+pupil on a display copy and leaves the stored complex matrices unchanged.
+
+The pupil includes the square root of launch intensity (including apodization)
+and accumulated scalar attenuation, along with Jones amplitude effects. It is
+not divided by surviving intensity or renormalized to remove losses. For
+example, a 25% transmitting axial element gives ``0.5 * identity(2)`` for unit
+launch power. A lossless oblique plane system gives the identity between its
+matching transverse input/output bases. Clipped samples give zero matrices,
+including when a later surface is missed; invalid powered fields remain visible.
+The selected source polarization does not remove either matrix column.
+
 .. note::
    For details on how rays interact with surfaces, see the :ref:`surface_overview` section.
 
-Extensibility
--------------
-
-The framework is designed to be extensible:
+Extending the tracer
+--------------------
 
 - New ray types can be added by subclassing the `BaseRays` base class.
 - Custom ray generators can be implemented by following the existing interface.
 - Additional tracing logic can be integrated into the surface `trace` method for specialized applications.
 
-For a practical example of ray tracing, see the :ref:`getting_started` section.
+For a practical example of ray tracing, see :doc:`Tutorial 2a </examples/Tutorial_2a_Tracing_and_Analyzing_Rays>`.
 
 Ray Aiming
 ----------
-Optiland implements a flexible **Ray Aiming** system to determine the correct launch coordinates for rays such that they fill the stop surface, even in systems with significant pupil aberrations.
+Ray aiming finds the launch coordinates that make the rays fill the stop surface, even in systems with significant pupil aberrations. For users, see :doc:`/ray_aiming`.
 
-This functionality is managed by the :class:`~optiland.rays.ray_aiming.base.BaseRayAimer` class and its subclasses. The system uses a **Registry Pattern**, allowing users to easily switch strategies or register custom ones.
+Each strategy is a subclass of :class:`~optiland.rays.ray_aiming.base.BaseRayAimer`, registered by name.
 
 Available Strategies
 ^^^^^^^^^^^^^^^^^^^^
-- **Paraxial**: Standard aiming using paraxial entrance pupil approximation. Fast but less accurate for wide-angle/aberrated systems.
-- **Iterative**: Uses a Newton-Raphson-like iterative solver to refine ray launch coordinates until they hit the physical stop.
-- **Robust**: An extension of the iterative method using **Chief-Ray Calibration** (or Pupil Map). It determines the entrance-pupil center per field first (via field-marching continuation), fits a local 2D affine pupil map from cardinal edge probes, and uses this map to seed a fast and precise 2-DOF Newton-Broyden polish step. This guarantees convergence in highly stressed and wide-angle systems.
-- **Cached**: A wrapper that caches intermediate results from any other strategy. Retained for backward compatibility (explicit ``cache=True``), but retired-by-default for the ``robust`` aimer, which implements its own intrinsic, always-on warm-start ``PupilMapCache``.
+
+- **Paraxial** (default): Aims at the paraxial entrance pupil. No solve, but it can miss the stop in wide-angle and aberrated systems.
+- **Robust**: The recommended real aiming mode. See below.
+- **Iterative** (legacy): Newton iteration on the launch coordinates until each ray hits its point on the stop. It keeps its exact behaviour for existing scripts.
+- **Cached**: A wrapper that keeps the results of another strategy. It is built by an explicit ``cache=True``, which ``robust`` does not need.
+
+How robust aiming works
+^^^^^^^^^^^^^^^^^^^^^^^
+
+1. A few exact rays per field, starting with the chief ray, are solved together for all fields and wavelengths of the call.
+2. A polynomial **pupil map** from pupil coordinates to launch coordinates is fitted to them.
+3. Each requested ray starts from the map of its field and is corrected until its own trace hits the target. Rays that the map does not lead to are solved from solved neighbours.
+
+The maps are kept for later calls as starting values only, so a later call may skip the calibration, and its results may differ from a first call in the last bits. A map is reused only while everything up to the stop is unchanged. With ``tol=1e-6``, the default, a ray also has to hit its target within 1e-7 of the stop radius. Any other ``tol`` is a distance in mm. A ray that cannot be aimed comes back as NaN; ``optic.ray_tracer.ray_generator.aimer.last_report`` gives the counts.
 
 Configuration
 ^^^^^^^^^^^^^
@@ -208,8 +238,7 @@ Ray aiming is configured via the ray tracer on the `Optic` instance:
 
 .. code-block:: python
 
-    # Enable robust ray aiming
-    optic.ray_tracer.set_aiming(mode="robust", max_iter=20, tol=1e-6)
+    optic.ray_tracer.set_aiming("robust")
 
 Custom Aimers
 ^^^^^^^^^^^^^

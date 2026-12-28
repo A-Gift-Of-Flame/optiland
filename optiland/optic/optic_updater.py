@@ -17,10 +17,38 @@ from optiland.apodization import BaseApodization
 from optiland.geometries import StandardGeometry
 from optiland.materials import IdealMaterial
 from optiland.materials.model_material import ModelMaterial
+from optiland.surfaces.factories.geometry_configs import descriptor_for_type
 
 if TYPE_CHECKING:
+    from optiland._types import BEArray, ScalarOrArray
     from optiland.materials.base import BaseMaterial
     from optiland.rays import PolarizationState
+
+
+def _scalar_keeping_grad(value: ScalarOrArray) -> float | BEArray:
+    """Convert ``value`` to a float, except for a torch tensor on the torch backend.
+
+    On the torch backend, a torch tensor is returned as a 0-d tensor that stays in
+    the autograd graph, so that the gradient of an optimization variable reaches
+    the material that is built from it. On the NumPy backend, and for every other
+    input, the value is converted with ``float()``, as before.
+
+    Args:
+        value: A number, a 0-d array or a size-1 torch tensor.
+
+    Returns:
+        The value as a float, or as a 0-d tensor when the input is a tensor on the
+        torch backend.
+
+    Raises:
+        RuntimeError: On the torch backend, if a tensor with more than one element
+            is given (the reshape to 0-d fails).
+        TypeError: For any other input that ``float()`` rejects, exactly as before
+            (for example an array with more than one element).
+    """
+    if be.get_backend() == "torch" and be.is_torch_tensor(value):
+        return be.reshape(value, ())
+    return float(value)
 
 
 class OpticUpdater:
@@ -166,8 +194,8 @@ class OpticUpdater:
 
         # Branch for ModelMaterial which has explicit nd, vd, dPgF attributes
         if isinstance(material, ModelMaterial):
-            nd = float(material.nd)
-            vd = float(material.vd)
+            nd = _scalar_keeping_grad(material.nd)
+            vd = _scalar_keeping_grad(material.vd)
             dpgf = self._read_dpgf(material, surface_number)
 
             if material.p_ref is not None:
@@ -243,7 +271,7 @@ class OpticUpdater:
         # IdealMaterial can not be converted to ModelMaterial
         if wavelength is None and params["vd"] is not None:
             new_material = ModelMaterial(
-                nd=float(value),
+                nd=_scalar_keeping_grad(value),
                 vd=params["vd"],
                 dPgF=params["dPgF"],
                 P_ref=params.get("P_ref", None),
@@ -252,7 +280,7 @@ class OpticUpdater:
             self.set_material(new_material, surface_number)
             return
         else:
-            new_material = IdealMaterial(n=float(value))
+            new_material = IdealMaterial(n=_scalar_keeping_grad(value))
             self.set_material(new_material, surface_number)
 
     def set_abbe(self, value: float, surface_number: int) -> None:
@@ -275,7 +303,7 @@ class OpticUpdater:
 
         new_material = ModelMaterial(
             nd=params["nd"],
-            vd=float(value),
+            vd=_scalar_keeping_grad(value),
             dPgF=params["dPgF"],
             P_ref=params.get("P_ref", None),
             lambda_ref=params.get("lambda_ref", None),
@@ -409,13 +437,14 @@ class OpticUpdater:
         # 1 / cos(tilt) of the paraxial height.
         obliquity = self.optic.surfaces.obliquity
         for k, surface in enumerate(self.optic.surfaces):
-            r_max = (ya[k] + yb[k]) / obliquity[k]
-            if surface.aperture is not None:
-                extent_max = be.max(be.abs(be.array(surface.aperture.extent)))
-                if be.isfinite(be.array(extent_max)):
-                    r_max = be.max(be.array([r_max, extent_max]))
+            if surface.semi_aperture is None or surface.semi_aperture_is_derived:
+                r_max = (ya[k] + yb[k]) / obliquity[k]
+                if surface.aperture is not None:
+                    extent_max = be.max(be.abs(be.array(surface.aperture.extent)))
+                    if be.isfinite(be.array(extent_max)):
+                        r_max = be.max(be.array([r_max, extent_max]))
 
-            surface.set_semi_aperture(r_max=r_max)
+                surface.set_derived_semi_aperture(r_max)
             self.update_normalization(surface)
 
     def update_normalization(self, surface) -> None:
@@ -442,7 +471,7 @@ class OpticUpdater:
 
         if any(
             surface.surface_type
-            in ["chebyshev", "zernike", "forbes_qbfs", "forbes_q2d"]
+            and descriptor_for_type(surface.surface_type).normalized
             for surface in self.optic.surfaces
         ):
             self.update_paraxial()
@@ -465,7 +494,11 @@ class OpticUpdater:
         require_global_z_geometry(self.optic.surfaces, "image_solve")
 
         ya, ua = self.optic.paraxial.marginal_ray()
-        offset = float(ya[-1, 0] / ua[-1, 0])
+        # Moving the image surface slides it along the last gap, so the height
+        # changes at the gap's slope ua[-2]. ua[-1] is the slope after
+        # refraction into the image surface's own material, which differs
+        # whenever that material is not the medium of the last gap.
+        offset = float(ya[-1, 0] / ua[-2, 0])
         surfaces = self.optic.surfaces
         old_z = float(surfaces[-1].geometry.cs.z)
         surfaces[-1].geometry.cs.z = be.array(old_z - offset)
@@ -476,7 +509,8 @@ class OpticUpdater:
     def flip(self):
         """Flips the optical system, reversing the order of surfaces (excluding
         object and image planes), their geometries, and materials. Pickups and
-        solves referencing surface indices are updated accordingly.
+        solves referencing surface indices are updated accordingly; thickness
+        pickups follow gap order.
         The new first optical surface (originally the last) is placed at z=0.0.
         """
         if self.optic.surfaces.num_surfaces < 3:
@@ -500,9 +534,16 @@ class OpticUpdater:
                 return num_surfaces - 1 - old_idx
             return old_idx  # Should not happen if indices are valid
 
+        def remap_gap_func(old_idx):
+            # The gap after surface k moves to n-2-k (SurfaceGroup.flip); object
+            # distance (0) and the gaps from n-2 on stay.
+            if 1 <= old_idx <= num_surfaces - 3:
+                return num_surfaces - 2 - old_idx
+            return old_idx
+
         # 3. Handle Pickups
         if self.optic.pickups and len(self.optic.pickups.pickups) > 0:
-            self.optic.pickups.remap_surface_indices(remap_index_func)
+            self._remap_pickup_indices(remap_index_func, remap_gap_func)
 
         # 4. Handle Solves
         if (
@@ -515,6 +556,25 @@ class OpticUpdater:
 
         # 5. Update Optic instance
         self.update()
+
+    def _remap_pickup_indices(self, remap_index_func, remap_gap_func):
+        """Remaps the source and target indices of all pickups after a flip.
+
+        A thickness pickup refers to the gap after its surface, so it is
+        remapped with ``remap_gap_func``; every other pickup is remapped with
+        ``remap_index_func``.
+
+        Args:
+            remap_index_func (callable): Maps an old surface index to the new one.
+            remap_gap_func (callable): Maps an old gap index to the new one.
+        """
+        for pickup in self.optic.pickups.pickups:
+            if pickup.attr_type == "thickness":
+                func = remap_gap_func
+            else:
+                func = remap_index_func
+            pickup.source_surface_idx = func(pickup.source_surface_idx)
+            pickup.target_surface_idx = func(pickup.target_surface_idx)
 
     def set_apodization(
         self, apodization: BaseApodization | str | dict = None, **kwargs

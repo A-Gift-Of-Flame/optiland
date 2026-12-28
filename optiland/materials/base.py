@@ -19,17 +19,14 @@ import numpy as np
 import optiland.backend as be
 from optiland import _epoch, _instrument
 from optiland._suggest import options_hint
+from optiland.backend._torch import loaded_torch
+from optiland.backend.utils import is_torch_tensor
 from optiland.propagation.base import BasePropagationModel
 from optiland.propagation.homogeneous import HomogeneousPropagation
 
-try:
-    import torch
-except (ImportError, ModuleNotFoundError):
-    torch = None
-
-
 _TYPE_STR_CACHE: dict = {}
 _TYPE_STR_CACHE_MAX = 256
+_STATE_SCALAR_TYPES = frozenset({str, int, float, bool, type(None)})
 
 
 def _type_str(obj) -> str:
@@ -92,13 +89,13 @@ def _uniform_scalar(value) -> float | None:
     the property caches store a single value instead of an N-element result.
     """
     try:
-        if torch is not None and isinstance(value, torch.Tensor):
+        if is_torch_tensor(value):
             # The key only needs the numeric value; detaching avoids the
             # scalar-conversion warning for grad-attached bundles and keeps
             # the uniformity probe off the autograd graph.
             detached = value.detach()
             first = detached.reshape(-1)[0]
-            if bool(torch.eq(detached, first).all()):
+            if bool((detached == first).all()):
                 return float(first)
             return None
         array = np.asarray(value)
@@ -221,7 +218,7 @@ class BaseMaterial(ABC):
             if size is not None and size <= self._MAX_VALUE_KEY_ARRAY_SIZE:
                 wavelength_key = (
                     "array-values",
-                    tuple(np.ravel(be.to_numpy(wavelength))),
+                    tuple(np.ravel(be.to_numpy(wavelength)).tolist()),
                     tuple(wavelength.shape),
                     _type_str(wavelength.dtype),
                     _type_str(getattr(wavelength, "device", None)),
@@ -230,7 +227,10 @@ class BaseMaterial(ABC):
                 wavelength_key = self._array_metadata_key(wavelength)
         else:
             wavelength_key = (type(wavelength), wavelength)
-        return (wavelength_key, self._state_key(tuple(sorted(kwargs.items()))))
+        kwargs_key = (
+            () if not kwargs else self._state_key(tuple(sorted(kwargs.items())))
+        )
+        return (wavelength_key, kwargs_key)
 
     def _cache_state(self) -> tuple | None:
         """Return a hashable optical-state token, or None to disable caching.
@@ -247,6 +247,34 @@ class BaseMaterial(ABC):
 
     @classmethod
     def _state_key(cls, value) -> tuple | None:
+        """Fingerprint numerical state; unsupported or trainable data disables reuse.
+
+        Exact-type fast paths for the common cases; everything else goes to
+        :meth:`_state_key_generic`, whose result this always equals.
+        """
+        kind = type(value)
+        if kind in _STATE_SCALAR_TYPES:
+            return (kind, value)
+        if kind is tuple or kind is list:
+            items = []
+            for item in value:
+                item_kind = type(item)
+                if item_kind in _STATE_SCALAR_TYPES:
+                    items.append((item_kind, item))
+                    continue
+                key = cls._state_key(item)
+                if key is None:
+                    return None
+                items.append(key)
+            return tuple(items)
+        if kind is np.ndarray:
+            if value.size <= cls._MAX_VALUE_KEY_ARRAY_SIZE:
+                return _array_content_key(value, value.tobytes())
+            return cls._array_metadata_key(value)
+        return cls._state_key_generic(value)
+
+    @classmethod
+    def _state_key_generic(cls, value) -> tuple | None:
         """Fingerprint numerical state; unsupported or trainable data disables reuse."""
         if cls._requires_grad(value):
             return None
@@ -260,9 +288,7 @@ class BaseMaterial(ABC):
             return tuple(items)
         if isinstance(value, str | int | float | bool | type(None)):
             return (type(value), value)
-        if isinstance(value, np.ndarray) or (
-            torch is not None and isinstance(value, torch.Tensor)
-        ):
+        if isinstance(value, np.ndarray) or is_torch_tensor(value):
             if cls._array_size(value) <= cls._MAX_VALUE_KEY_ARRAY_SIZE:
                 # Small live parameter arrays need a snapshot, not a uniformity
                 # reduction or digest. Copy bytes so subsequent alias writes
@@ -278,7 +304,7 @@ class BaseMaterial(ABC):
         backend = be.get_backend()
         device = be.get_device() if backend == "torch" else "cpu"
         gradients = be.grad_mode.requires_grad if backend == "torch" else False
-        inference = torch.is_inference_mode_enabled() if backend == "torch" else False
+        inference = backend == "torch" and loaded_torch().is_inference_mode_enabled()
         return backend, be.get_precision(), device, gradients, inference
 
     @staticmethod
@@ -317,6 +343,7 @@ class BaseMaterial(ABC):
         this evaluation is recorded; the caller's ``no_grad`` scope still
         applies to everything downstream.
         """
+        torch = loaded_torch()
         if torch is not None and be.get_backend() == "torch":
             with torch.enable_grad():
                 return calculate(wavelength, **kwargs)
@@ -347,7 +374,7 @@ class BaseMaterial(ABC):
     @staticmethod
     def _uniform_representative(wavelength):
         """A 1-element view of a constant wavelength array (same dtype/device)."""
-        if torch is not None and isinstance(wavelength, torch.Tensor):
+        if is_torch_tensor(wavelength):
             return wavelength.reshape(-1)[:1]
         return np.asarray(wavelength).reshape(-1)[:1]
 
@@ -358,7 +385,7 @@ class BaseMaterial(ABC):
         The expansion allocates no memory (stride-0 view), so a property
         evaluated once per wavelength serves bundles of any size for free.
         """
-        if torch is not None and isinstance(value, torch.Tensor):
+        if is_torch_tensor(value):
             return value.reshape(1).expand(tuple(np.shape(wavelength)))
         return np.broadcast_to(np.asarray(value).reshape(1), np.shape(wavelength))
 
@@ -368,22 +395,33 @@ class BaseMaterial(ABC):
         if self._requires_grad(wavelength):
             return self._compute_grad_aware(calculate, wavelength, **kwargs)
         state = self._cache_state() if "_cache_state" in type(self).__dict__ else None
-        kwargs_state = self._state_key(tuple(sorted(kwargs.items())))
+        kwargs_state = (
+            () if not kwargs else self._state_key(tuple(sorted(kwargs.items())))
+        )
         if state is None or kwargs_state is None:
             self._n_cache.clear()
             self._k_cache.clear()
             self._cache_context = None
             return self._compute_grad_aware(calculate, wavelength, **kwargs)
 
+        self._sync_cache_context(state)
+        cache = self._n_cache if property_name == "n" else self._k_cache
+        return self._cached_evaluation(cache, calculate, wavelength, kwargs)
+
+    def _sync_cache_context(self, state: tuple) -> None:
+        """Drop both caches when the backend context or optical state changed."""
         context = (self._backend_context(), state)
         if context != self._cache_context:
             self._n_cache.clear()
             self._k_cache.clear()
             self._cache_context = context
 
-        # Only non-trainable, tracked inputs reach cache lookup or reduction.
-        # Equal values do not imply equal derivatives for each query element.
-        cache = self._n_cache if property_name == "n" else self._k_cache
+    def _cached_evaluation(self, cache: dict, calculate, wavelength, kwargs: dict):
+        """Look up or compute one n/k result in the given cache.
+
+        Only non-trainable, tracked inputs reach cache lookup or reduction.
+        Equal values do not imply equal derivatives for each query element.
+        """
         cache_key = self._create_cache_key(wavelength, **kwargs)
         uniform = self._is_uniform_key(cache_key) and all(
             value is None or np.isscalar(value) for value in kwargs.values()
@@ -544,6 +582,32 @@ class BaseMaterial(ABC):
 
         return (nD - 1) / (nF - nC)
 
+    @staticmethod
+    def _abbe_number(material: BaseMaterial) -> float | be.ndarray:
+        """Return V_d of ``material`` for display and for the Abbe variable.
+
+        ``AbbeMaterial`` and ``AbbeMaterialE`` store the Abbe number they were
+        built from in an attribute named ``abbe``, which hides the method
+        :meth:`abbe`. The stored number is returned only when it is a V_d, which
+        is the case for ``AbbeMaterial`` (marked by ``_abbe_is_vd``), so that
+        reading it back gives the value that was entered. ``AbbeMaterialE``
+        stores V_e, so for it, and for every other material, V_d is computed
+        from the indices (:meth:`abbe`).
+
+        Args:
+            material (BaseMaterial): Any material.
+
+        Returns:
+            float | be.ndarray: V_d, stored or computed as described above. This
+            is the Python float 0.0 for a material without dispersion.
+        """
+        abbe = material.abbe
+        if callable(abbe):
+            return abbe()
+        if getattr(material, "_abbe_is_vd", False):
+            return abbe
+        return BaseMaterial.abbe(material)
+
     def PgF(self):
         """
         Calculate the partial dispersion between the F and C lines.
@@ -605,12 +669,23 @@ class BaseMaterial(ABC):
 
         """
         PgF = self.PgF()
-        Vd = self.abbe()
+        # Always the computed V_d: the Abbe materials hide the method ``abbe``.
+        Vd = BaseMaterial.abbe(self)
 
         if Vd == 0.0:
             return 0.0
 
         return PgF - (0.6438 - 0.001682 * Vd)
+
+    @property
+    def thermal_expansion(self) -> float | None:
+        """Coefficient of thermal expansion (CTE) of the material, in 1/K.
+
+        The CTE is the relative change in length per kelvin of temperature
+        change. ``None`` means the material has no CTE data, not that the CTE
+        is zero.
+        """
+        return None
 
     @property
     def display_name(self) -> str:
